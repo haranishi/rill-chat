@@ -21,6 +21,7 @@ use web_sys::{
 thread_local! {
     static GENERATION: Cell<u64> = const { Cell::new(0) };
     static OPENER: RefCell<Option<HtmlElement>> = const { RefCell::new(None) };
+    static BACKDROP_DOWN: Cell<bool> = const { Cell::new(false) };
 }
 const FEEDBACK: &str = r#"<p class="form-error" role="alert" hidden></p>"#;
 
@@ -41,6 +42,7 @@ fn generation() -> u64 {
 fn invalidate() {
     GENERATION.set(generation().wrapping_add(1));
     results::clear();
+    webhooks::clear();
 }
 fn current(id: u64) -> bool {
     generation() == id && modal().is_some_and(|el| el.open())
@@ -321,7 +323,11 @@ fn clicked(event: Event) {
         return;
     };
     if target.id() == "dialog" {
-        return close();
+        // A drag that starts inside the dialog and ends on the backdrop is not a click outside.
+        if BACKDROP_DOWN.replace(false) {
+            close();
+        }
+        return;
     }
     let Ok(Some(el)) = target.closest("button") else {
         return;
@@ -391,6 +397,13 @@ fn attr_id(el: &Element, name: &str) -> Option<i64> {
 
 pub fn start() {
     let doc = dom::document();
+    dom::on(&doc, "pointerdown", |event| {
+        let on_backdrop = event
+            .target()
+            .and_then(|el| el.dyn_into::<Element>().ok())
+            .is_some_and(|el| el.id() == "dialog");
+        BACKDROP_DOWN.set(on_backdrop);
+    });
     dom::on(&doc, "click", clicked);
     if let Some(dialog) = modal() {
         dom::on(&dialog, "submit", submit);

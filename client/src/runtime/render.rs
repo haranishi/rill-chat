@@ -87,11 +87,7 @@ pub(super) fn nav() {
             "self-name",
             state.me.as_ref().map_or("ゲスト", |me| me.name.as_str()),
         );
-        let owner = state
-            .me
-            .as_ref()
-            .is_some_and(|me| me.id == state.workspace.owner_id);
-        dom::hidden("team-action", !app.sample && !owner);
+        dom::hidden("team-action", !app.sample && !state.is_owner());
         if let Some(label) = dom::get("team-action").and_then(|b| b.last_element_child()) {
             label.set_text_content(Some(if app.sample {
                 "チームで使う"

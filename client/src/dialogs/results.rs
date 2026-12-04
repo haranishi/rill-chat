@@ -63,7 +63,7 @@ fn rows(posts: &[Message], saved: bool) -> String {
         let author = state.members.iter().find(|p| p.id == post.author_id);
         let mut author_html = author.map(|person| esc(&person.name)).unwrap_or_default();
         if author.is_some_and(|person| person.is_bot()) {
-            author_html.push_str(r#"<span class="bot-tag">BOT</span>"#);
+            author_html.push_str(crate::view::BOT_TAG);
         }
         let thread = if post.parent_id.is_some() {
             " · スレッド"

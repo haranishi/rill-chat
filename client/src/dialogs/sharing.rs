@@ -55,15 +55,8 @@ pub(super) async fn issue_invite(id: u64) -> Result<(), api::Error> {
 
 pub(in crate::dialogs) fn copy(text: String) {
     let id = generation();
-    let clipboard = Reflect::get(&dom::window().navigator(), &JsValue::from_str("clipboard"))
-        .ok()
-        .and_then(|value| value.dyn_into::<Clipboard>().ok());
     spawn_local(async move {
-        let wrote = match clipboard {
-            Some(api) => clipboard_settles(&api, &text).await,
-            None => false,
-        };
-        if wrote {
+        if write_clipboard(&text).await {
             runtime::notify("コピーしました");
             return;
         }
@@ -82,6 +75,17 @@ pub(in crate::dialogs) fn copy(text: String) {
             }
         }
     });
+}
+
+/// True when the browser accepted the text within a moment.
+pub(in crate::dialogs) async fn write_clipboard(text: &str) -> bool {
+    let clipboard = Reflect::get(&dom::window().navigator(), &JsValue::from_str("clipboard"))
+        .ok()
+        .and_then(|value| value.dyn_into::<Clipboard>().ok());
+    match clipboard {
+        Some(api) => clipboard_settles(&api, text).await,
+        None => false,
+    }
 }
 
 /// Clipboard writes can stay pending when the browser has no permission. Fall back instead of waiting.

@@ -119,13 +119,15 @@ export async function exerciseWebhooks({
   await name.waitFor();
   if (label === 'chromium') await owner.getByText('まだ連携はありません').waitFor();
   await name.fill('問い合わせ通知');
-  await name.evaluate(el => {
+  const cancelled = await name.evaluate(el => {
     el.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
-    el.dispatchEvent(new KeyboardEvent('keydown', {
+    const proceeded = el.dispatchEvent(new KeyboardEvent('keydown', {
       key: 'Enter', code: 'Enter', isComposing: true, keyCode: 229, bubbles: true, cancelable: true
     }));
     el.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }));
+    return !proceeded;
   });
+  assert.equal(cancelled, true, 'Enter while composing must be cancelled');
   assert.equal(await name.inputValue(), '問い合わせ通知');
   assert.equal(await owner.locator('#hook-secret').count(), 0, 'IME Enter must not create a hook');
   assert.equal(await owner.locator('#hook-form [type=submit]').getAttribute('disabled'), null);
@@ -136,25 +138,32 @@ export async function exerciseWebhooks({
   const shown = await owner.locator('#hook-secret').inputValue();
   assert.equal(shown, created.secret);
   const curl = await owner.locator('.hook-example').innerText();
-  assert.ok(curl.includes(`${origin}/api/hooks/${created.id}/messages`));
+  assert.ok(curl.includes(`'${origin}/api/hooks/${created.id}/messages'`), 'The URL is quoted for the shell');
   assert.ok(curl.includes(`Authorization: Bearer ${shown}`));
   assert.ok(curl.includes('"text"') && curl.includes('"client_id"'));
   assert.ok((await owner.locator('#secret-warning').innerText()).includes('閉じると二度と表示されません'));
   await owner.locator('#copy-hook-secret').click();
   const copied = await owner.evaluate(async expected => {
+    const input = document.querySelector('#hook-secret');
     for (let attempt = 0; attempt < 40; attempt += 1) {
-      const fallback = document.querySelector('#copy-value');
-      if (fallback instanceof HTMLTextAreaElement && fallback.value === expected) return 'fallback';
-      try {
-        if (await navigator.clipboard.readText() === expected) return 'clipboard';
-      } catch { /* WebKit can accept a write and still refuse clipboard.read */ }
-      if (document.body.innerText.includes('コピーしました')) return 'notified';
+      const status = document.querySelector('#hook-copy-status')?.textContent ?? '';
+      if (status.includes('コピーしました')) return 'copied';
+      if (status.includes('コピーできませんでした')) {
+        const selected = input instanceof HTMLInputElement
+          && input.selectionStart === 0 && input.selectionEnd === expected.length;
+        return selected ? 'manual' : 'unselected';
+      }
       await new Promise(resolve => setTimeout(resolve, 50));
     }
     return '';
   }, shown);
-  assert.ok(copied === 'clipboard' || copied === 'fallback' || copied === 'notified', copied);
-  if (copied === 'fallback') await owner.keyboard.press('Escape');
+  // WebKit may refuse the write. Then the secret is selected for a manual copy, on the same screen.
+  assert.ok(copied === 'copied' || copied === 'manual', copied);
+  if (copied === 'copied' && label === 'chromium') {
+    assert.equal(await owner.evaluate(() => navigator.clipboard.readText()), shown);
+  }
+  assert.equal(await owner.locator('#hook-secret').inputValue(), shown);
+  assert.equal(await owner.locator('#hooks-back').count(), 1, 'The screen keeps its back button after copying');
 
   const body = `問い合わせが届きました。（${label}）`;
   await member.waitForFunction(async hookName => {
@@ -202,6 +211,18 @@ export async function exerciseWebhooks({
   assert.equal(await owner.getByText(shown).count(), 0, 'The secret disappears after the one-time panel');
   assert.equal(await row.getByText('まだ投稿なし').count(), 0);
   assert.equal(await row.locator('.role').innerText(), '有効');
+  // Nothing of the secret may survive in the page once the dialog closes.
+  await owner.keyboard.press('Escape');
+  await owner.locator('#dialog').waitFor({ state: 'hidden' });
+  const leaked = await owner.evaluate(secret => [
+    document.documentElement.outerHTML, JSON.stringify({ ...localStorage }),
+    JSON.stringify({ ...sessionStorage }), location.href
+  ].some(text => text.includes(secret)), shown);
+  assert.equal(leaked, false, 'The secret must not remain in the page, storage or URL');
+  await owner.locator('#account').click();
+  await owner.locator('#open-hooks').click();
+  await owner.locator('#hook-form').waitFor();
+  assert.equal(await owner.locator('#hook-secret').count(), 0, 'Reopening never shows the secret again');
   await layouts(owner, shots, label, 'list');
 
   await owner.locator('#hook-form [name=name]').fill('見本');
@@ -251,7 +272,84 @@ export async function exerciseWebhooks({
   await postFromUi(owner, `/hooks/${created.id}/revoke`, () => owner.locator('#hook-confirm').click());
   const after = await ingest(origin, created.id, replacement, '失効後', `${label}-after`);
   assert.equal(after.status, 401);
+  await owner.locator('#hook-form').waitFor();
+
+  // A request that finishes after the dialog was closed must still show its one-time secret.
+  await owner.route('**/api/hooks', async route => {
+    if (route.request().method() === 'POST') await new Promise(resolve => setTimeout(resolve, 700));
+    await route.continue();
+  });
+  await owner.locator('#hook-form [name=name]').fill('遅い連携');
+  await owner.locator('#hook-form select').selectOption(String(channel.id));
+  await owner.locator('#hook-form [type=submit]').click();
+  assert.equal(await owner.locator('.hook-list[inert]').count(), 1, 'The rows ignore clicks while a request runs');
   await owner.keyboard.press('Escape');
+  await owner.locator('#dialog').waitFor({ state: 'hidden' });
+  await owner.locator('#hook-secret').waitFor();
+  const late = await owner.locator('#hook-secret').inputValue();
+  redact.add(late);
+  assert.match(late, /^rwh_/);
+  await owner.unroute('**/api/hooks');
+  const lateId = Number((await owner.locator('.hook-example').innerText()).match(/\/api\/hooks\/(\d+)\/messages/)[1]);
+
+  // Selecting the secret and letting go outside the dialog is not a click on the backdrop.
+  const field = await owner.locator('#hook-secret').boundingBox();
+  const frame = await owner.locator('#dialog').boundingBox();
+  await owner.mouse.move(field.x + 12, field.y + field.height / 2);
+  await owner.mouse.down();
+  await owner.mouse.move(frame.x + frame.width + 24, field.y + field.height / 2, { steps: 6 });
+  await owner.mouse.up();
+  assert.equal(await owner.locator('#dialog').evaluate(el => el.open), true, 'A drag that ends on the backdrop must not close the dialog');
+  assert.equal(await owner.locator('#hook-secret').inputValue(), late);
+
+  // A change that fails (here a 404) loads the list again and says why.
+  await owner.locator('#hooks-back').click();
+  await owner.locator(`[data-hook="${lateId}"]`).waitFor();
+  await owner.evaluate(id => fetch(`/api/hooks/${id}/revoke`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}'
+  }), lateId);
+  await owner.locator(`[data-rotate="${lateId}"]`).click();
+  await owner.route('**/api/hooks/*/rotate', async route => {
+    await new Promise(resolve => setTimeout(resolve, 400));
+    await route.continue();
+  });
+  await owner.locator('#hook-confirm').click();
+  assert.equal(await owner.locator('.hook-list[inert]').count(), 1, 'The rows ignore clicks while a change runs');
+  await owner.locator('#hooks-notice').waitFor();
+  assert.ok((await owner.locator('#hooks-notice').innerText()).includes('見つかりません'));
+  assert.equal(await owner.locator('#hooks-notice').getAttribute('role'), 'alert');
+  assert.equal(await owner.evaluate(() => document.activeElement?.id), 'hooks-notice', 'The message takes the focus');
+  assert.equal(await owner.locator(`[data-hook="${lateId}"] .role`).innerText(), '失効');
+  await owner.unroute('**/api/hooks/*/rotate');
+
+  // With the network down, nothing is created, the reason shows and the button works again.
+  const before = (await owner.evaluate(() => fetch('/api/hooks').then(r => r.json()))).length;
+  await owner.route('**/api/hooks', route => route.abort());
+  await owner.locator('#hook-form [name=name]').fill('通信断');
+  await owner.locator('#hook-form select').selectOption(String(channel.id));
+  await owner.locator('#hook-form [type=submit]').click();
+  await owner.locator('#hook-form .form-error:not([hidden])').waitFor();
+  assert.equal(await owner.locator('#hook-secret').count(), 0, 'No secret appears when the request failed');
+  assert.equal(await owner.locator('#hook-form [type=submit]').isDisabled(), false);
+  assert.equal(await owner.locator('.hook-list[inert]').count(), 0, 'The list works again');
+  await owner.unroute('**/api/hooks');
+  const afterDown = (await owner.evaluate(() => fetch('/api/hooks').then(r => r.json()))).length;
+  assert.equal(afterDown, before, 'A request that never arrived creates nothing');
+
+  // Closing with a question open must not leave it behind for the next dialog.
+  await owner.locator('#hook-form [name=name]').fill('確認用');
+  await owner.locator('#hook-form select').selectOption(String(channel.id));
+  const spare = await postFromUi(owner, '/hooks', () => owner.locator('#hook-form [type=submit]').click());
+  redact.add(spare.secret);
+  await owner.locator('#hooks-back').click();
+  await owner.locator(`[data-revoke="${spare.id}"]`).click();
+  await owner.locator('#hook-confirm').waitFor();
+  await owner.locator('#dialog [data-close]').click();
+  await owner.locator('#dialog').waitFor({ state: 'hidden' });
+  await owner.locator('#account').click();
+  await owner.locator('#change-password').click();
+  await owner.keyboard.press('Escape');
+  await owner.locator('#dialog').waitFor({ state: 'hidden' });
   await owner.setViewportSize({ width: 1440, height: 900 });
   await member.setViewportSize({ width: 1440, height: 900 });
   await theme(owner, 'light');

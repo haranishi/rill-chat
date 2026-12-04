@@ -22,9 +22,11 @@ pub fn room_label(state: &State, room: &Channel) -> String {
     room.name.clone()
 }
 
+pub const BOT_TAG: &str = r#"<span class="bot-tag">BOT</span>"#;
+
 pub fn role_mark(person: &User, owner_id: i64) -> &'static str {
     if person.is_bot() {
-        r#"<span class="bot-tag">BOT</span>"#
+        BOT_TAG
     } else if person.id == owner_id {
         r#"<span class="role">オーナー</span>"#
     } else {
@@ -87,7 +89,7 @@ pub fn post_markup(post: &Message, state: &State, in_thread: bool, parent: bool)
     let author = state.members.iter().find(|p| p.id == post.author_id);
     let name = esc(author.map_or("メンバー", |p| p.name.as_str()));
     let bot = if author.is_some_and(User::is_bot) {
-        r#"<span class="bot-tag">BOT</span>"#
+        BOT_TAG
     } else {
         ""
     };

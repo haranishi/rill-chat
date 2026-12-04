@@ -1,5 +1,6 @@
 use super::{
-    FEEDBACK, current, disabled, error, field, focus_first, generation, primary, show, val,
+    FEEDBACK, current, disabled, field, focus_first, generation, invalidate, modal, primary, show,
+    val,
 };
 use crate::{
     api, dom, runtime,
@@ -21,8 +22,21 @@ struct Hook {
     revoked: bool,
 }
 
+/// The two replies that carry a secret. Every field is required, so a malformed reply is an error and never a wrong example.
+#[derive(Deserialize)]
+struct Created {
+    id: i64,
+    secret: String,
+}
+
+#[derive(Deserialize)]
+struct Rotated {
+    secret: String,
+}
+
 struct Pending {
     id: i64,
+    name: String,
     rotate: bool,
     focus: String,
 }
@@ -32,19 +46,26 @@ thread_local! {
     static PENDING: RefCell<Option<Pending>> = const { RefCell::new(None) };
 }
 
-fn owner() -> bool {
-    let state = runtime::state();
-    state
-        .me
-        .as_ref()
-        .is_some_and(|me| me.id == state.workspace.owner_id)
+/// Forget the list and any open question when the dialog closes or changes.
+pub(super) fn clear() {
+    PENDING.with(|pending| pending.borrow_mut().take());
+    HOOKS.with(|hooks| hooks.borrow_mut().clear());
+}
+
+/// What to tell the person after the list is loaded again.
+enum Notice {
+    Failed(String),
+    Done(String),
 }
 
 pub(super) fn open() {
-    if !owner() {
+    open_with(None);
+}
+
+fn open_with(notice: Option<Notice>) {
+    if !runtime::state().is_owner() {
         return;
     }
-    PENDING.with(|pending| pending.borrow_mut().take());
     let id = show(
         "連携（Webhook）",
         r#"<div id="hooks-body"><p class="muted" role="status">読み込み中…</p></div>"#,
@@ -52,7 +73,7 @@ pub(super) fn open() {
     );
     spawn_local(async move {
         match api::get::<Vec<Hook>>("/hooks").await {
-            Ok(hooks) if current(id) => render(&hooks),
+            Ok(hooks) if current(id) => render(&hooks, notice.as_ref()),
             Err(err) if current(id) => failed(&err.message),
             _ => {}
         }
@@ -97,7 +118,23 @@ fn buttons(hook: &Hook) -> String {
     }
 }
 
-fn render(hooks: &[Hook]) {
+/// While a request runs, the rows ignore clicks so that two answers never compete for the screen.
+fn busy(on: bool) {
+    let Some(list) = dom::document()
+        .query_selector("#hooks-body .hook-list")
+        .ok()
+        .flatten()
+    else {
+        return;
+    };
+    let _ = if on {
+        list.set_attribute("inert", "")
+    } else {
+        list.remove_attribute("inert")
+    };
+}
+
+fn render(hooks: &[Hook], notice: Option<&Notice>) {
     HOOKS.with(|saved| *saved.borrow_mut() = hooks.to_vec());
     let mut list = String::new();
     if hooks.is_empty() {
@@ -144,24 +181,47 @@ fn render(hooks: &[Hook]) {
             primary("作成する")
         )
     };
+    // The message sits at the top and takes the focus, so it is read out and never lost below a long list.
+    let note = match notice {
+        Some(Notice::Failed(message)) => format!(
+            r#"<p id="hooks-notice" class="hook-notice" role="alert" tabindex="-1">{}</p>"#,
+            esc(message)
+        ),
+        Some(Notice::Done(message)) => format!(
+            r#"<p id="hooks-notice" class="hook-done" role="status" tabindex="-1">{}</p>"#,
+            esc(message)
+        ),
+        None => String::new(),
+    };
     dom::set_html(
         "hooks-body",
         &format!(
-            r#"<p class="dialog-lead">問い合わせフォームなどの通知を、1つのチャンネルへつなぎます。秘密は作成したときと作り直したときだけ表示します。</p>{list}{form}"#
+            r#"{note}<p class="dialog-lead">問い合わせフォームなどの通知を、1つのチャンネルへつなぎます。秘密は作成したときと作り直したときだけ表示します。</p>{list}{form}"#
         ),
     );
-    focus_first();
+    if notice.is_some() {
+        dom::focus("hooks-notice");
+    } else {
+        focus_first();
+    }
 }
 
-fn show_secret(id: i64, secret: &str) {
+/// The secret exists only now, so show it even if the dialog was closed or replaced while the request ran.
+fn show_secret(hook_id: i64, secret: &str) {
+    if dom::get("hooks-body").is_none() || !modal().is_some_and(|dialog| dialog.open()) {
+        show("連携（Webhook）", r#"<div id="hooks-body"></div>"#, "");
+    } else {
+        // Any other answer still on its way is now out of date.
+        invalidate();
+    }
     let origin = dom::window().location().origin().unwrap_or_default();
     let curl = format!(
-        "curl -sS \\\n  -H \"Authorization: Bearer {secret}\" \\\n  {origin}/api/hooks/{id}/messages \\\n  --json '{{\"text\":\"こんにちは\",\"client_id\":\"notice-1\"}}'"
+        "curl -sS \\\n  -H \"Authorization: Bearer {secret}\" \\\n  '{origin}/api/hooks/{hook_id}/messages' \\\n  --json '{{\"text\":\"こんにちは\",\"client_id\":\"notice-1\"}}'"
     );
     dom::set_html(
         "hooks-body",
         &format!(
-            r#"<p id="secret-warning" class="dialog-lead" tabindex="-1">この秘密は今だけ表示されます。閉じると二度と表示されません。</p><label class="field"><span>秘密</span><input id="hook-secret" readonly spellcheck="false" autocomplete="off" aria-describedby="secret-warning"></label><button type="button" id="copy-hook-secret" class="secondary">{}コピー</button><h3>送信例</h3><pre class="hook-example">{}</pre><button type="button" id="hooks-back" class="primary">一覧に戻る</button>"#,
+            r#"<p id="secret-warning" class="dialog-lead" tabindex="-1">この秘密は今だけ表示されます。閉じると二度と表示されません。</p><label class="field"><span>秘密</span><input id="hook-secret" readonly spellcheck="false" autocomplete="off" aria-describedby="secret-warning"></label><button type="button" id="copy-hook-secret" class="secondary">{}コピー</button><p id="hook-copy-status" class="muted" role="status"></p><h3>送信例</h3><pre class="hook-example">{}</pre><button type="button" id="hooks-back" class="primary">一覧に戻る</button>"#,
             icon("copy"),
             esc(&curl)
         ),
@@ -176,17 +236,24 @@ fn show_secret(id: i64, secret: &str) {
 
 pub(super) async fn create(data: &web_sys::FormData, id: u64) -> Result<(), api::Error> {
     let channel_id = val(data, "channel_id").parse::<i64>().unwrap_or(0);
-    let created: Value = api::post(
+    busy(true);
+    match api::post::<Created>(
         "/hooks",
         &json!({"name": val(data, "name").trim(), "channel_id": channel_id}),
     )
-    .await?;
-    if current(id) {
-        let hook_id = created["id"].as_i64().unwrap_or(channel_id);
-        let secret = created["secret"].as_str().unwrap_or_default();
-        show_secret(hook_id, secret);
+    .await
+    {
+        Ok(created) => {
+            show_secret(created.id, &created.secret);
+            Ok(())
+        }
+        Err(err) => {
+            if current(id) {
+                busy(false);
+            }
+            Err(err)
+        }
     }
-    Ok(())
 }
 
 fn actions(id: i64) -> Option<Element> {
@@ -206,8 +273,21 @@ pub(super) fn ask(id: i64, rotate: bool, button: &Element) {
         "[data-hook='{id}'] [data-{}]",
         if rotate { "rotate" } else { "revoke" }
     );
+    let name = HOOKS.with(|hooks| {
+        hooks
+            .borrow()
+            .iter()
+            .find(|hook| hook.id == id)
+            .map(|hook| hook.name.clone())
+            .unwrap_or_default()
+    });
     PENDING.with(|pending| {
-        *pending.borrow_mut() = Some(Pending { id, rotate, focus });
+        *pending.borrow_mut() = Some(Pending {
+            id,
+            name,
+            rotate,
+            focus,
+        });
     });
     let (title, label) = if rotate {
         (
@@ -270,6 +350,13 @@ pub(super) fn cancel_escape() -> bool {
     true
 }
 
+/// After a failed change the list on screen may be out of date (a 404, for example), so load it again and say what happened.
+fn reload_with_error(id: u64, message: &str) {
+    if current(id) {
+        open_with(Some(Notice::Failed(message.to_owned())));
+    }
+}
+
 pub(super) fn confirm() {
     let Some(pending) = PENDING.with(|pending| pending.borrow_mut().take()) else {
         return;
@@ -281,33 +368,52 @@ pub(super) fn confirm() {
     if let Some(button) = dom::get("hook-cancel") {
         disabled(&button, true);
     }
+    busy(true);
     spawn_local(async move {
-        let path = format!(
-            "/hooks/{}/{}",
-            pending.id,
-            if pending.rotate { "rotate" } else { "revoke" }
-        );
-        match api::post::<Value>(&path, &json!({})).await {
-            Ok(body) if current(id) && pending.rotate => {
-                show_secret(pending.id, body["secret"].as_str().unwrap_or_default());
+        if pending.rotate {
+            let path = format!("/hooks/{}/rotate", pending.id);
+            match api::post::<Rotated>(&path, &json!({})).await {
+                Ok(rotated) => show_secret(pending.id, &rotated.secret),
+                Err(err) => reload_with_error(id, &err.message),
             }
-            Ok(_) if current(id) => {
-                runtime::notify("連携を失効しました。");
-                open();
+        } else {
+            let path = format!("/hooks/{}/revoke", pending.id);
+            match api::post::<Value>(&path, &json!({})).await {
+                Ok(_) => {
+                    // The toast hides behind the dialog, so the message goes into the dialog itself.
+                    if current(id) {
+                        open_with(Some(Notice::Done(format!(
+                            "連携「{}」を失効しました。",
+                            pending.name
+                        ))));
+                    }
+                }
+                Err(err) => reload_with_error(id, &err.message),
             }
-            Err(err) if current(id) => {
-                restore(pending);
-                error(&err.message);
-            }
-            _ => {}
         }
     });
 }
 
 pub(super) fn copy_secret() {
-    if let Some(input) =
-        dom::get("hook-secret").and_then(|el| el.dyn_into::<HtmlInputElement>().ok())
-    {
-        super::sharing::copy(input.value());
-    }
+    let Some(input) = dom::get("hook-secret").and_then(|el| el.dyn_into::<HtmlInputElement>().ok())
+    else {
+        return;
+    };
+    let text = input.value();
+    spawn_local(async move {
+        let wrote = super::sharing::write_clipboard(&text).await;
+        if !wrote {
+            // The browser refused. Keep this screen and select the secret so that the person can copy it by hand.
+            input.select();
+            let _ = input.focus();
+        }
+        dom::set_text(
+            "hook-copy-status",
+            if wrote {
+                "コピーしました。"
+            } else {
+                "コピーできませんでした。選択された秘密を、手動でコピーしてください。"
+            },
+        );
+    });
 }

@@ -8,6 +8,14 @@ pub struct State {
     pub members: Vec<User>,
 }
 
+impl State {
+    pub fn is_owner(&self) -> bool {
+        self.me
+            .as_ref()
+            .is_some_and(|me| me.id == self.workspace.owner_id)
+    }
+}
+
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct Workspace {
     pub id: i64,

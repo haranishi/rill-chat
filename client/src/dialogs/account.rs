@@ -114,12 +114,13 @@ pub(super) fn profile() {
     let Some(me) = state.me.as_ref() else {
         return auth("login");
     };
-    let role = if state.workspace.owner_id == me.id {
+    let owner = state.is_owner();
+    let role = if owner {
         "オーナー"
     } else {
         "メンバー"
     };
-    let hooks = if state.workspace.owner_id == me.id {
+    let hooks = if owner {
         r#"<button id="open-hooks" type="button" class="secondary">連携（Webhook）</button>"#
     } else {
         ""
