@@ -15,12 +15,12 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked --workspace
 cargo build --release --locked
 npm ci --prefix tests
-(cd tests && npx --no-install playwright install chromium)
+(cd tests && npx --no-install playwright install chromium webkit)
 node tests/browser.mjs target/release/rill-chat
 node tests/bench.mjs target/release/rill-chat 200
 ```
 
-The browser test and benchmark each start their own server and database. Set `RILL_UI_SHOTS` to a directory to keep screenshots of the webhook screens; they show a one-time secret, so keep them out of the repository. On a fresh Linux runner, install Chromium's system dependencies with `npx --no-install playwright install --with-deps chromium` from `tests/`. If you set `CARGO_TARGET_DIR`, pass the binary from that directory.
+The browser test and benchmark each start their own server and database. Set `RILL_UI_SHOTS` to a directory to keep screenshots of the webhook screens; they show a one-time secret, so keep them out of the repository. On a fresh Linux runner, install the browsers' system dependencies with `npx --no-install playwright install --with-deps chromium webkit` from `tests/`. If you set `CARGO_TARGET_DIR`, pass the binary from that directory.
 
 ## From a pull request to a release
 
