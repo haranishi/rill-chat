@@ -119,10 +119,15 @@ pub(super) fn profile() {
     } else {
         "メンバー"
     };
+    let hooks = if state.workspace.owner_id == me.id {
+        r#"<button id="open-hooks" type="button" class="secondary">連携（Webhook）</button>"#
+    } else {
+        ""
+    };
     show(
         "アカウント",
         &format!(
-            r#"<div class="person-row profile-card">{}<span class="person-text"><b>{}</b><small>@{}</small></span></div><dl class="profile-list"><dt>ワークスペース</dt><dd>{}</dd><dt>役割</dt><dd>{role}</dd></dl><div class="profile-actions"><button id="change-password" type="button" class="secondary">{}パスワードを変更</button><form id="logout-form">{FEEDBACK}<button class="secondary" id="logout" type="submit">{}ログアウト</button></form></div>"#,
+            r#"<div class="person-row profile-card">{}<span class="person-text"><b>{}</b><small>@{}</small></span></div><dl class="profile-list"><dt>ワークスペース</dt><dd>{}</dd><dt>役割</dt><dd>{role}</dd></dl><div class="profile-actions">{hooks}<button id="change-password" type="button" class="secondary">{}パスワードを変更</button><form id="logout-form">{FEEDBACK}<button class="secondary" id="logout" type="submit">{}ログアウト</button></form></div>"#,
             avatar(Some(me), ""),
             esc(&me.name),
             esc(&me.handle),

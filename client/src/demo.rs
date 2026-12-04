@@ -14,6 +14,7 @@ pub fn state() -> State {
         id,
         name: name.into(),
         handle: handle.into(),
+        kind: "member".into(),
     })
     .collect();
     let mut channels: Vec<_> = [

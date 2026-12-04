@@ -20,6 +20,19 @@ pub struct User {
     pub id: i64,
     pub name: String,
     pub handle: String,
+    /// Absent from older payloads and the signed-out sample. Bots are never DM targets.
+    #[serde(default = "member_kind")]
+    pub kind: String,
+}
+
+fn member_kind() -> String {
+    "member".into()
+}
+
+impl User {
+    pub fn is_bot(&self) -> bool {
+        self.kind == "bot"
+    }
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]

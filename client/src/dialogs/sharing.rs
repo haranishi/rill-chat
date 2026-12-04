@@ -3,10 +3,10 @@ use crate::{
     api, dom, runtime,
     view::{day_label, icon, time_label},
 };
-use js_sys::Reflect;
+use js_sys::{Array, Promise, Reflect};
 use serde::Deserialize;
 use serde_json::json;
-use wasm_bindgen::{JsCast, JsValue};
+use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 use wasm_bindgen_futures::{JsFuture, spawn_local};
 use web_sys::{Clipboard, HtmlInputElement, HtmlTextAreaElement, ShareData};
 
@@ -53,16 +53,17 @@ pub(super) async fn issue_invite(id: u64) -> Result<(), api::Error> {
     Ok(())
 }
 
-pub(super) fn copy(text: String) {
+pub(in crate::dialogs) fn copy(text: String) {
     let id = generation();
-    let navigator = dom::window().navigator();
-    let clipboard = Reflect::get(&navigator, &JsValue::from_str("clipboard"))
+    let clipboard = Reflect::get(&dom::window().navigator(), &JsValue::from_str("clipboard"))
         .ok()
-        .and_then(|v| v.dyn_into::<Clipboard>().ok());
+        .and_then(|value| value.dyn_into::<Clipboard>().ok());
     spawn_local(async move {
-        if let Some(api) = clipboard
-            && JsFuture::from(api.write_text(&text)).await.is_ok()
-        {
+        let wrote = match clipboard {
+            Some(api) => clipboard_settles(&api, &text).await,
+            None => false,
+        };
+        if wrote {
             runtime::notify("コピーしました");
             return;
         }
@@ -81,6 +82,24 @@ pub(super) fn copy(text: String) {
             }
         }
     });
+}
+
+/// Clipboard writes can stay pending when the browser has no permission. Fall back instead of waiting.
+async fn clipboard_settles(api: &Clipboard, text: &str) -> bool {
+    let timeout = Promise::new(&mut |resolve, _| {
+        let callback = Closure::once_into_js(move || {
+            let _ = resolve.call1(&JsValue::NULL, &JsValue::from_str("timeout"));
+        });
+        let _ = dom::window()
+            .set_timeout_with_callback_and_timeout_and_arguments_0(callback.unchecked_ref(), 800);
+    });
+    let racers = Array::new();
+    racers.push(&api.write_text(text));
+    racers.push(&timeout);
+    match JsFuture::from(Promise::race(racers.as_ref())).await {
+        Ok(value) => value.as_string().as_deref() != Some("timeout"),
+        Err(_) => false,
+    }
 }
 
 pub(super) fn product() {

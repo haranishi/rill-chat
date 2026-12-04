@@ -50,12 +50,21 @@ fn rows(posts: &[Message], saved: bool) -> String {
         } else {
             "hash"
         };
+        if room.is_some_and(|r| {
+            r.kind == "dm"
+                && state
+                    .members
+                    .iter()
+                    .any(|person| Some(person.id) == r.peer_id && person.is_bot())
+        }) {
+            continue;
+        }
         let name = room.map_or_else(String::new, |r| room_label(&state, r));
-        let author = state
-            .members
-            .iter()
-            .find(|p| p.id == post.author_id)
-            .map_or("", |p| p.name.as_str());
+        let author = state.members.iter().find(|p| p.id == post.author_id);
+        let mut author_html = author.map(|person| esc(&person.name)).unwrap_or_default();
+        if author.is_some_and(|person| person.is_bot()) {
+            author_html.push_str(r#"<span class="bot-tag">BOT</span>"#);
+        }
         let thread = if post.parent_id.is_some() {
             " · スレッド"
         } else {
@@ -65,7 +74,7 @@ fn rows(posts: &[Message], saved: bool) -> String {
         if saved {
             html.push_str(r#"<div class="saved-row">"#);
         }
-        html.push_str(&format!(r#"<button class="search-result" data-result="{id}"><span class="result-meta">{}{} · {} · {}{thread}</span><span>{}</span></button>"#, icon(glyph), esc(&name), esc(author), day_label(post.created_at), esc(&post.body)));
+        html.push_str(&format!(r#"<button class="search-result" data-result="{id}"><span class="result-meta">{}{} · {author_html} · {}{thread}</span><span>{}</span></button>"#, icon(glyph), esc(&name), day_label(post.created_at), esc(&post.body)));
         if saved {
             html.push_str(&format!(r#"<button class="mini-icon" data-save="{id}" aria-pressed="true" aria-label="保存を解除" title="保存を解除">{}</button></div>"#,icon("bookmark")));
         }

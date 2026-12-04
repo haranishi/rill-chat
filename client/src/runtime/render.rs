@@ -66,7 +66,13 @@ pub(super) fn nav() {
         let mut dms = String::new();
         for room in &state.channels {
             if room.kind == "dm" {
-                dms.push_str(&nav_button(app, room));
+                let bot_peer = state
+                    .members
+                    .iter()
+                    .any(|person| Some(person.id) == room.peer_id && person.is_bot());
+                if !bot_peer {
+                    dms.push_str(&nav_button(app, room));
+                }
             } else {
                 channels.push_str(&nav_button(app, room));
             }
@@ -320,11 +326,7 @@ pub(super) fn info() {
                 view::avatar(Some(member), "small"),
                 view::esc(&member.name),
                 view::esc(&member.handle),
-                if member.id == app.state.workspace.owner_id {
-                    r#"<span class="role">オーナー</span>"#
-                } else {
-                    ""
-                }
+                view::role_mark(member, app.state.workspace.owner_id)
             );
         }
         let _ = write!(

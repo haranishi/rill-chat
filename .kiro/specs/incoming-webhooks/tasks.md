@@ -7,10 +7,10 @@ Order matters: each task builds on the previous one. Tick a box only with eviden
 - [x] 3. Ingest endpoint with the shared send path, idempotency, uniform 401, rate limit and the 20-hook cap. Integration tests: delivery over SSE to channel members, Japanese search finds the post, duplicate retry, `client_id` conflict, wrong/unknown/revoked/rotated secret, 413/415/400, 429 with `Retry-After`, and a third account that is not in a DM sees nothing new.
 - [x] 4. Management endpoints. Owner-only (a non-owner member gets 403), list never contains a secret, rotate invalidates the old secret at once, revoke keeps history, a DM cannot be a target.
 - [x] 5. Bot isolation. A bot cannot sign in with any password, cannot be targeted by `POST /api/dms`, and appears with `kind: "bot"` in state. Closed signup (`RILL_SIGNUP=closed`) and `init-workspace` with tests, including refusing a second workspace and rejecting an unknown `RILL_SIGNUP` value.
-- [ ] 6. Browser client: BOT tag, DM picker filter, 連携 dialog (create, one-time secret with copy and example, rotate, revoke), keyboard and IME use, both palettes, 390/768/1440 px. Extend the Playwright suite (Chromium and WebKit) with this flow.
+- [x] 6. Browser client: BOT tag, DM picker filter, 連携 dialog (create, one-time secret with copy and example, rotate, revoke), keyboard and IME use, both palettes, 390/768/1440 px. Extend the Playwright suite (Chromium and WebKit) with this flow.
 - [x] 7. Documentation: `docs/webhooks.md` (curl examples, error table, Caddy `log_skip`, threat model), protocol, README, design principles, deployment (closed signup and first workspace).
-- [ ] 8. Measurement: webhook POST to peer SSE event p50 and p95 with sample count, added next to the existing README table.
-- [ ] 9. Verification: `cargo fmt --all -- --check`, the three clippy invocations, `cargo test --locked --workspace`, `cargo build --release --locked`, the browser tests, the benchmark, and an upgrade run that starts the published v0.3.0 binary on a disposable database, adds data, then starts the new binary on the same file.
+- [x] 8. Measurement: webhook POST to peer SSE event p50 and p95 with sample count, added next to the existing README table.
+- [x] 9. Verification: `cargo fmt --all -- --check`, the three clippy invocations, `cargo test --locked --workspace`, `cargo build --release --locked`, the browser tests, the benchmark, and an upgrade run that starts the published v0.3.0 binary on a disposable database, adds data, then starts the new binary on the same file.
 - [x] 10. Version 0.4.0 in `Cargo.toml` and `Cargo.lock`. The release pull request into `main` is a separate step.
 
 ## Server verification
@@ -39,7 +39,16 @@ All 32 workspace tests passed with `cargo test --locked --workspace` on macOS ar
 
 A standalone check, `existing_client_decodes_member_kinds`, decoded member and bot state with the v0.3 Rust client model. Two one-off repository checks also passed. `test_documented_routes_and_examples` checked the route names, relative links, shell syntax, document lengths and Docker entrypoint. `test_only_server_version_changes` compared both Cargo files with the previous lockfile.
 
-The documented CLI command ran successfully. An additional HTTP smoke test stopped at loopback bind because the sandbox denied the socket. Live proxy behavior, browser tests, latency measurements and the upgrade from the published v0.3 binary remain unverified.
+The documented CLI command ran successfully. An additional HTTP smoke test stopped at loopback bind because the sandbox denied the socket. Live proxy behavior (the Caddy `log_skip` rule) remains unverified; the browser, latency and upgrade checks follow below.
+
+## Browser, benchmark and upgrade verification
+
+| Check | Result |
+| --- | --- |
+| `node tests/browser.mjs` on the release build | Passed in Chromium 159 and WebKit. The webhook flow covers the owner-only menu, creation with a one-time secret and a `curl` example, copying, delivery to a second session with the BOT tag, a DM picker without bots, rotation and revocation behind one confirmation at a time, refusal of stale and revoked secrets, IME Enter, focus return, and both palettes at 390, 768 and 1440 px without horizontal overflow. |
+| BOT tag contrast | Computed from the stylesheet variables: 6.4:1 in the light palette and 7.7:1 in the dim palette. The suite asserts at least 4.5:1 in both. |
+| `node tests/bench-webhook.mjs` | A webhook POST reaches a peer's SSE event in 0.32 / 0.51 ms (p50 / p95), the median of five runs. A regular post measured 0.34 / 0.54 ms and v0.3 0.34 / 0.52 ms in the same session. |
+| Upgrade from v0.3.0 | A disposable database made by the published v0.3.0 build was opened by v0.4. Sessions, channel and thread messages, a reaction, a saved item, an edit and a DM carried forward unchanged. Japanese search and an old retry key still worked, and a hook created after the upgrade delivered. v0.3.0 refuses the upgraded database with `Unsupported database schema version 3`. The check was scripted outside this repository. |
 
 ## Independent review
 

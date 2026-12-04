@@ -2,22 +2,26 @@ mod account;
 mod messages;
 mod results;
 mod sharing;
+mod webhooks;
 
 use crate::{
     api, dom, runtime,
     view::{esc, icon},
 };
 use serde_json::json;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::fmt::Write;
-use wasm_bindgen::JsCast;
+use wasm_bindgen::{JsCast, closure::Closure};
 use wasm_bindgen_futures::spawn_local;
 use web_sys::{
     Element, Event, FormData, HtmlDialogElement, HtmlElement, HtmlFormElement, HtmlInputElement,
-    KeyboardEvent,
+    HtmlSelectElement, KeyboardEvent, Node,
 };
 
-thread_local! { static GENERATION: Cell<u64> = const { Cell::new(0) }; }
+thread_local! {
+    static GENERATION: Cell<u64> = const { Cell::new(0) };
+    static OPENER: RefCell<Option<HtmlElement>> = const { RefCell::new(None) };
+}
 const FEEDBACK: &str = r#"<p class="form-error" role="alert" hidden></p>"#;
 
 pub use account::auth;
@@ -56,6 +60,7 @@ fn show(title: &str, html: &str, class_name: &str) -> u64 {
         );
         let _ = dialog.set_attribute("aria-labelledby", "dialog-title");
         if !dialog.open() {
+            remember_opener(&dialog);
             let _ = dialog.show_modal();
         }
     }
@@ -89,6 +94,61 @@ fn primary(label: &str) -> String {
 fn val(data: &FormData, name: &str) -> String {
     data.get(name).as_string().unwrap_or_default()
 }
+fn remember_opener(dialog: &HtmlDialogElement) {
+    if OPENER.with(|slot| slot.borrow().is_some()) {
+        return;
+    }
+    let Some(opener) = dom::document()
+        .active_element()
+        .and_then(|el| el.dyn_into::<HtmlElement>().ok())
+    else {
+        return;
+    };
+    let node: &Node = opener.as_ref();
+    if dialog.contains(Some(node)) {
+        return;
+    }
+    OPENER.with(|slot| *slot.borrow_mut() = Some(opener));
+}
+
+fn restore_opener() {
+    let Some(opener) = OPENER.with(|slot| slot.borrow_mut().take()) else {
+        return;
+    };
+    let _ = opener.focus();
+    // WebKit applies its own focus restoration after the close event.
+    let later = opener.clone();
+    let callback = Closure::once_into_js(move || {
+        let _ = later.focus();
+    });
+    let _ = dom::window()
+        .set_timeout_with_callback_and_timeout_and_arguments_0(callback.unchecked_ref(), 0);
+}
+
+fn focus_after_select(select: &HtmlSelectElement, backward: bool) {
+    let Some(dialog) = modal() else {
+        return;
+    };
+    let Ok(nodes) = dialog.query_selector_all(
+        "button:not([disabled]), input:not([disabled]):not([type='hidden']), select:not([disabled]), textarea:not([disabled]), a[href]",
+    ) else {
+        return;
+    };
+    let items: Vec<HtmlElement> = (0..nodes.length())
+        .filter_map(|index| nodes.item(index)?.dyn_into().ok())
+        .collect();
+    let node: &Node = select.as_ref();
+    let Some(pos) = items.iter().position(|el| el.is_same_node(Some(node))) else {
+        return;
+    };
+    let next = if backward {
+        pos.checked_sub(1).unwrap_or(items.len() - 1)
+    } else {
+        (pos + 1) % items.len()
+    };
+    let _ = items[next].focus();
+}
+
 fn focus_first() {
     if let Some(input) = dom::get("dialog-body")
         .and_then(|el| el.query_selector("input").ok().flatten())
@@ -145,7 +205,7 @@ fn people(for_dm: bool) {
     let state = runtime::state();
     let mut rows = String::new();
     for user in &state.members {
-        if for_dm && state.me.as_ref().is_some_and(|me| me.id == user.id) {
+        if for_dm && (user.is_bot() || state.me.as_ref().is_some_and(|me| me.id == user.id)) {
             continue;
         }
         let (tag, attr, trailing) = if for_dm {
@@ -158,11 +218,7 @@ fn people(for_dm: bool) {
             (
                 "div",
                 String::new(),
-                if state.workspace.owner_id == user.id {
-                    r#"<span class="role">オーナー</span>"#.into()
-                } else {
-                    String::new()
-                },
+                crate::view::role_mark(user, state.workspace.owner_id).into(),
             )
         };
         let _ = write!(
@@ -231,6 +287,7 @@ fn submit(event: Event) {
             "auth-form" => account::authenticate(&form, &data, id).await,
             "logout-form" => account::logout(id).await,
             "password-form" => account::change_password(&data, id).await,
+            "hook-form" => webhooks::create(&data, id).await,
             "channel-form" => match api::post(
                 "/channels",
                 &json!({"name":val(&data,"name"),"topic":val(&data,"topic")}),
@@ -269,11 +326,21 @@ fn clicked(event: Event) {
     let Ok(Some(el)) = target.closest("button") else {
         return;
     };
+    if !modal().is_some_and(|dlg| dlg.open())
+        && let Some(opener) = el.dyn_ref::<HtmlElement>()
+    {
+        OPENER.with(|slot| *slot.borrow_mut() = Some(opener.clone()));
+    }
     match el.id().as_str() {
         "search-open" => results::search(),
         "team-action" if runtime::sample() => auth("create"),
         "team-action" => sharing::invite(),
         "account" => account::profile(),
+        "open-hooks" => webhooks::open(),
+        "hooks-retry" | "hooks-back" => webhooks::open(),
+        "hook-confirm" => webhooks::confirm(),
+        "hook-cancel" => webhooks::cancel(),
+        "copy-hook-secret" => webhooks::copy_secret(),
         "change-password" => account::password(),
         "new-channel" => channel(),
         "new-dm" => people(true),
@@ -303,6 +370,10 @@ fn clicked(event: Event) {
                 auth(&mode);
             } else if let Some(id) = attr_id(&el, "data-person") {
                 start_dm(el, id);
+            } else if let Some(id) = attr_id(&el, "data-rotate") {
+                webhooks::ask(id, true, &el);
+            } else if let Some(id) = attr_id(&el, "data-revoke") {
+                webhooks::ask(id, false, &el);
             } else if let Some(id) = attr_id(&el, "data-save") {
                 messages::toggle_save(el, id);
             } else if let Some(id) = attr_id(&el, "data-edit") {
@@ -336,6 +407,12 @@ pub fn start() {
             if !modal().is_some_and(|v| v.open()) {
                 invalidate();
                 dom::set_html("dialog-body", "");
+                restore_opener();
+            }
+        });
+        dom::on(&dialog, "cancel", |event| {
+            if webhooks::cancel_escape() {
+                event.prevent_default();
             }
         });
     }
@@ -343,6 +420,25 @@ pub fn start() {
         let Some(key) = event.dyn_ref::<KeyboardEvent>() else {
             return;
         };
+        // WebKit drops focus on the page when Tab leaves a select inside a dialog.
+        if key.key() == "Tab"
+            && let Some(select) = event
+                .target()
+                .and_then(|el| el.dyn_into::<HtmlSelectElement>().ok())
+            && modal().is_some_and(|dlg| dlg.open())
+        {
+            event.prevent_default();
+            focus_after_select(&select, key.shift_key());
+            return;
+        }
+        // IME confirms with Enter. That key must not submit the open dialog.
+        if key.key() == "Enter"
+            && (key.is_composing() || key.key_code() == 229)
+            && modal().is_some_and(|dlg| dlg.open())
+        {
+            event.prevent_default();
+            return;
+        }
         if (key.ctrl_key() || key.meta_key()) && key.key().eq_ignore_ascii_case("k") {
             event.prevent_default();
             if !modal().is_some_and(|v| v.open()) {
