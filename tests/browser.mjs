@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
-import { chromium } from 'playwright';
+import { chromium, webkit } from 'playwright';
+import { exerciseWebhooks, prepareShots } from './webhooks.mjs';
 import { exerciseMessageTools, exerciseSavedDm, exerciseSavedPagination } from './message-tools.mjs';
 import { exercisePasswordRotation } from './account.mjs';
 import { exerciseRuntimeRaces } from './runtime-races.mjs';
@@ -66,8 +67,12 @@ async function authenticate(page, form, credentials) {
   await page.locator('#dialog').waitFor({ state: 'hidden' });
 }
 
-async function bookPage({ hasTouch = false } = {}) {
-  const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: 'ja-JP', hasTouch });
+async function bookPage({ hasTouch = false, host = browser } = {}) {
+  const context = await host.newContext({ viewport: { width: 1440, height: 900 }, locale: 'ja-JP', hasTouch });
+  // WebKit rejects clipboard permissions at newPage. The webhook test uses the manual copy fallback.
+  if (host.browserType().name() === 'chromium') {
+    await context.grantPermissions(['clipboard-read', 'clipboard-write']).catch(() => {});
+  }
   const page = await context.newPage();
   page.setDefaultTimeout(8000);
   page.on('pageerror', error => pageErrors.push(error.message));
@@ -397,6 +402,26 @@ try {
   assert.ok(allowed.some(message => message.id === dm.id));
   assert.ok(!(await newcomer.json('/state')).channels.some(channel => channel.id === direct.id));
 
+  stage = 'incoming webhooks';
+  // Set RILL_UI_SHOTS to a directory to keep screenshots of the webhook screens. They show the one-time secret, so keep them out of the repository.
+  const shots = process.env.RILL_UI_SHOTS;
+  await prepareShots(shots);
+  const webhookPages = { origin: lab.origin, channel: originalChannel, chooseRoom, openNavigation, postFromUi, shots, redact };
+  await exerciseWebhooks({ owner: a, member: b, label: 'chromium', ...webhookPages });
+  stage = 'incoming webhooks on WebKit';
+  const kit = await webkit.launch();
+  try {
+    const webOwner = await bookPage({ host: kit });
+    const webMember = await bookPage({ host: kit });
+    await authenticate(webOwner, 'login', { handle: owner.handle, password: owner.password });
+    await authenticate(webMember, 'login', { handle: peer.handle, password: peer.password });
+    await exerciseWebhooks({ owner: webOwner, member: webMember, label: 'webkit', ...webhookPages });
+    await webOwner.context().close();
+    await webMember.context().close();
+  } finally {
+    await kit.close();
+  }
+
   stage = 'mobile navigation and login';
   await b.setViewportSize({ width: 390, height: 844 });
   await b.locator('#nav-open').tap();
@@ -440,7 +465,7 @@ try {
   stage = 'out-of-order history, updates and session changes';
   await exerciseRuntimeRaces(browser, lab.origin);
   assert.deepEqual(pageErrors, []);
-  console.log('Browser acceptance passed: preview, appearance, invitation, channels, IME, reactions, threads, retry, pagination, search, reconnect, restart, DM privacy, mobile, Rust/Wasm, editing, private saves, password rotation, login/logout and out-of-order responses.');
+  console.log('Browser acceptance passed: preview, appearance, invitation, channels, IME, reactions, threads, retry, pagination, search, reconnect, restart, DM privacy, mobile, Rust/Wasm, editing, private saves, incoming webhooks (Chromium and WebKit), password rotation, login/logout and out-of-order responses.');
 } catch (error) {
   let report = error.stack || String(error);
   for (const value of redact) if (value) report = report.replaceAll(value, '<redacted>');

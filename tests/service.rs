@@ -1,7 +1,7 @@
 use axum::{
     Router,
-    body::Body,
-    http::{Method, Request, StatusCode, header},
+    body::{Body, Bytes},
+    http::{HeaderMap, Method, Request, StatusCode, header},
 };
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
@@ -16,6 +16,10 @@ use tower::ServiceExt;
 mod auth_rotation;
 #[path = "cases/message_tools.rs"]
 mod message_tools;
+#[path = "cases/signup.rs"]
+mod signup;
+#[path = "cases/webhooks.rs"]
+mod webhooks;
 
 const PASSWORD: &str = "example-only password";
 struct App {
@@ -27,6 +31,8 @@ struct Reply {
     status: StatusCode,
     body: Value,
     cookie: String,
+    headers: HeaderMap,
+    bytes: Bytes,
 }
 
 impl App {
@@ -77,15 +83,13 @@ impl App {
             build = build.header(header::CONTENT_TYPE, "application/json");
             Body::from(value.to_string())
         };
-        let response = self
-            .router()
-            .clone()
-            .oneshot(build.body(body).unwrap())
-            .await
-            .unwrap();
+        self.request(build.body(body).unwrap()).await
+    }
+    async fn request(&self, request: Request<Body>) -> Reply {
+        let response = self.router().clone().oneshot(request).await.unwrap();
         let status = response.status();
-        let cookie = response
-            .headers()
+        let headers = response.headers().clone();
+        let cookie = headers
             .get(header::SET_COOKIE)
             .map(|h| h.to_str().unwrap().split(';').next().unwrap().to_owned())
             .unwrap_or_default();
@@ -95,6 +99,8 @@ impl App {
             status,
             body,
             cookie,
+            headers,
+            bytes,
         }
     }
     async fn post(&self, path: &str, cookie: &str, value: Value) -> Reply {
