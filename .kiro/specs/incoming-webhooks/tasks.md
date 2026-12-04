@@ -27,14 +27,28 @@ All 32 workspace tests passed with `cargo test --locked --workspace` on macOS ar
 | `commit_order` | A failed commit leaves history and last use untouched and emits no message. |
 | `lifecycle` | Only creation and rotation reveal the key. Wrong, missing, rotated and revoked credentials get identical 401 bodies. Revocation preserves authorship. |
 | `ownership` | Management requires an owner session. Foreign channels and DMs are rejected. Concurrent creates respect the 20-hook cap. |
-| `bot_isolation` | State identifies the bot. Its handle, password sentinel, login denial, DM exclusion and read restrictions are checked. |
+| `bot_isolation` | State identifies the bot. Its handle, password sentinel, login denial, DM exclusion and read restrictions are checked. A session row that points at a bot is refused. |
 | `post_limits` | Text and request limits, content type, cross-site checks, last-use throttling, independent buckets and 429 with `Retry-After`. |
+| `authorization_header_count` | Two `Authorization` headers get the same 401 as a wrong key, whichever one carries the real key, and post nothing. One valid header posts. |
 | `closed_signup` | Creating a workspace returns 403. An existing owner can still invite a member. |
 | `first_workspace` | The CLI reads one password line and creates one owner and three channels. The owner can sign in. |
 | `init_rollback` | Refusing initialization preserves an existing v2 database byte for byte. |
 | `init_race` | Two concurrent initializations create exactly one workspace. |
+| `open_signup_warning` | A production start with signup open logs a warning. Closed signup and development starts stay quiet. |
 | `startup_options` | An unknown signup policy and invalid account details fail. Initialization accepts the environment password. |
 
 A standalone check, `existing_client_decodes_member_kinds`, decoded member and bot state with the v0.3 Rust client model. Two one-off repository checks also passed. `test_documented_routes_and_examples` checked the route names, relative links, shell syntax, document lengths and Docker entrypoint. `test_only_server_version_changes` compared both Cargo files with the previous lockfile.
 
 The documented CLI command ran successfully. An additional HTTP smoke test stopped at loopback bind because the sandbox denied the socket. Live proxy behavior, browser tests, latency measurements and the upgrade from the published v0.3 binary remain unverified.
+
+## Independent review
+
+A second engine reviewed commit `2c1dfd8` read-only and found no critical issue. Its five findings were handled as follows.
+
+| Finding | Decision |
+| --- | --- |
+| WAL mode is switched on before the schema version check, so a database of an unsupported version becomes WAL even though the open is refused. | Left as is. The order is unchanged since v0.3, every database this server creates is already WAL, and the refusal leaves the data intact. |
+| Unauthenticated requests take the database lock for a short transaction that is rolled back, and an invalid payload with a valid key is not counted by the burst limit. | Left as is. That transaction is what serializes rotation, revocation and posting. `docs/webhooks.md` now asks for per-address request limits in the proxy or CDN. |
+| Only the first of several `Authorization` headers was read. | Fixed. Anything other than exactly one header gets the uniform 401. Test: `authorization_header_count`. |
+| `RILL_SIGNUP` defaults to open, and a 129-character password made of 4-byte characters stops with a UTF-8 error instead of the length message. | The default stays open so that a v0.3 installation behaves the same after the upgrade. A production start without `closed` now logs a warning (`open_signup_warning`). The long password is still refused, so only the message differs. |
+| Negative cases were missing. | Added the bot session row and the two-header request. |

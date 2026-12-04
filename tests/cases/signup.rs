@@ -164,6 +164,29 @@ fn init_race() {
 }
 
 #[test]
+fn open_signup_warning() {
+    // An invalid bind address stops the server right after the startup checks.
+    let temp = tempfile::tempdir().unwrap();
+    let stderr = |env: &str, signup: Option<&str>| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_rill-chat"));
+        cmd.env("RILL_ENV", env)
+            .env("RILL_BIND", "invalid bind address")
+            .env("RILL_DB", temp.path().join(format!("{env}.sqlite3")))
+            .env_remove("RILL_SIGNUP");
+        if let Some(signup) = signup {
+            cmd.env("RILL_SIGNUP", signup);
+        }
+        let output = cmd.output().unwrap();
+        assert!(!output.status.success());
+        String::from_utf8(output.stderr).unwrap()
+    };
+    assert!(stderr("production", None).contains("RILL_SIGNUP is open"));
+    assert!(stderr("production", Some("open")).contains("RILL_SIGNUP is open"));
+    assert!(!stderr("production", Some("closed")).contains("RILL_SIGNUP is open"));
+    assert!(!stderr("development", None).contains("RILL_SIGNUP is open"));
+}
+
+#[test]
 fn startup_options() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("options.sqlite3");

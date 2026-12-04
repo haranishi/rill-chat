@@ -466,6 +466,58 @@ async fn bot_isolation() {
             .unwrap();
         assert_eq!(app.request(req).await.status, 401);
     }
+    // Defense in depth: even a session row that points at a bot never authenticates.
+    db.execute(
+        "UPDATE sessions SET user_id=? WHERE user_id=?",
+        (id(bot), id(member)),
+    )
+    .unwrap();
+    assert_eq!(app.get("/state", &owner).await.status, 401);
+    assert_eq!(
+        app.get(&format!("/channels/{room}/messages"), &owner)
+            .await
+            .status,
+        401
+    );
+}
+
+#[tokio::test]
+async fn authorization_header_count() {
+    let app = App::new();
+    let owner = app.create("owner").await;
+    let room = channel(&app, &owner).await;
+    let hook = create_hook(&app, &owner, room).await;
+    let valid = format!("Bearer {}", hook["secret"].as_str().unwrap());
+    let post = |values: &[&str]| {
+        let mut request = Request::post(format!("/api/hooks/{}/messages", id(&hook)))
+            .header(header::CONTENT_TYPE, "application/json");
+        for value in values {
+            request = request.header(header::AUTHORIZATION, *value);
+        }
+        request
+            .body(Body::from(json!({"text":"one header"}).to_string()))
+            .unwrap()
+    };
+    let count = async || {
+        let reply = app.get(&format!("/channels/{room}/messages"), &owner).await;
+        reply.body.as_array().unwrap().len()
+    };
+    let before = count().await;
+    let wrong = app.request(post(&["Bearer wrong"])).await;
+    assert_eq!(wrong.status, 401);
+    // Two headers are ambiguous whichever one carries the real key, and the answer stays uniform.
+    for values in [
+        [valid.as_str(), "Bearer wrong"],
+        ["Bearer wrong", valid.as_str()],
+        [valid.as_str(), valid.as_str()],
+    ] {
+        let reply = app.request(post(&values)).await;
+        assert_eq!(reply.status, 401);
+        assert_eq!(reply.bytes, wrong.bytes);
+    }
+    assert_eq!(count().await, before);
+    assert_eq!(app.request(post(&[valid.as_str()])).await.status, 201);
+    assert_eq!(count().await, before + 1);
 }
 
 #[tokio::test]

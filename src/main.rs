@@ -34,6 +34,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         return initialize(&db, args);
     }
+    if secure && matches!(signup, Signup::Open) {
+        eprintln!(
+            "Warning: RILL_SIGNUP is open, so any visitor can create a workspace. Set RILL_SIGNUP=closed on a public server."
+        );
+    }
     let service = rill_chat::service_with_signup(&db, secure, signup)?;
     let listener = tokio::net::TcpListener::bind(bind).await?;
     println!("Rill listening on http://{}", listener.local_addr()?);

@@ -51,7 +51,7 @@ curl -fsS --cookie "$owner_jar" --json '{}' "$base/api/hooks/$hook_id/revoke"
 | HTTP | Meaning and action |
 | --- | --- |
 | 400 | Malformed JSON or invalid text, name or client ID. Correct the request. |
-| 401 | Ingest credentials failed verification. Check the configured ID and current secret. Management requires a valid session. |
+| 401 | Ingest credentials failed verification. Check the configured ID and current secret, and send exactly one `Authorization: Bearer` header. Management requires a valid session. |
 | 403 | Management requires the workspace owner. Cross-site writes are rejected. |
 | 404 | The management target is unavailable, in another workspace, or a DM. A revoked hook cannot rotate. |
 | 409 | A retry key already identifies different content, or the workspace has 20 active hooks. |
@@ -61,7 +61,7 @@ curl -fsS --cookie "$owner_jar" --json '{}' "$base/api/hooks/$hook_id/revoke"
 
 ## Threat model and access logs
 
-Anyone holding the bearer secret can send text into the bound channel until rotation or revocation. All workspace members can read that text. The bot has no login, reading or DM access. The service stores only a SHA-256 digest of the random 256-bit secret. Unknown IDs, incorrect secrets and revoked hooks receive the same authentication error. A database backup predating a rotation or revocation can restore an older credential. Rotate or revoke affected hooks before exposing a restored server.
+Anyone holding the bearer secret can send text into the bound channel until rotation or revocation. All workspace members can read that text. The bot has no login, reading or DM access. The service stores only a SHA-256 digest of the random 256-bit secret. Unknown IDs, incorrect secrets and revoked hooks receive the same authentication error. The 10-post burst limit counts only requests that pass authentication, so apply per-address request limits in the reverse proxy or CDN in front of `/api/hooks/*/messages`. A database backup predating a rotation or revocation can restore an older credential. Rotate or revoke affected hooks before exposing a restored server.
 
 Keep secrets out of URLs, command arguments, shell traces, source control and CI output. Restrict secret files and owner cookies to the accounts that need them. Disable header and request/response body capture in proxies and tracing services. For Caddy access logs, add the following inside the site's HTTPS block.
 

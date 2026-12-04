@@ -274,12 +274,17 @@ pub async fn ingest(
     body: Bytes,
 ) -> Result<Response> {
     let id = id.ok().map(|Path(id)| id);
-    let supplied = headers
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.split_once(' '))
-        .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("Bearer"))
-        .map_or("", |(_, value)| value);
+    // Exactly one header counts. With two, a proxy and this server could disagree about which one is read.
+    let mut authorization = headers.get_all(header::AUTHORIZATION).iter();
+    let supplied = match (authorization.next(), authorization.next()) {
+        (Some(value), None) => value
+            .to_str()
+            .ok()
+            .and_then(|v| v.split_once(' '))
+            .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("Bearer"))
+            .map_or("", |(_, value)| value),
+        _ => "",
+    };
     let candidate = digest(supplied);
     // Bytes enforces the API body limit. Report payload errors only after checking the key.
     let message = Json::<Incoming>::from_bytes(&body)

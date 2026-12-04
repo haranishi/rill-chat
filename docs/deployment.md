@@ -37,7 +37,7 @@ docker run --rm -i --network none -v rill-production-data:/data -e RILL_SIGNUP=c
   init-workspace --workspace Studio --name Alice --handle alice < /path/to/private/password
 ```
 
-Pass `-e RILL_SIGNUP=closed` on every launch of the serving container. The bundled promotion script starts containers with the default open profile. For a closed installation, include the closed setting in its launch command before using the workflow. Enable public HTTPS after the following check succeeds on the host.
+Pass `-e RILL_SIGNUP=closed` on every launch of the serving container. A production start without it logs a warning that any visitor can create a workspace. The bundled promotion script starts containers with the default open profile. For a closed installation, include the closed setting in its launch command before using the workflow. Enable public HTTPS after the following check succeeds on the host.
 
 ```sh
 test "$(curl -sS -o /dev/null -w '%{http_code}' --json '{}' http://127.0.0.1:3847/api/auth/create)" = 403
