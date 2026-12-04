@@ -10,6 +10,17 @@
 | Skeleton | A list of hooks, a form (name and channel), then a one-time panel with the secret, a copy button and a curl example. Rotate and revoke sit on each row. |
 | Surface | Existing light and dim palettes. A quiet BOT tag after the author name. A secret is never shown twice. |
 
+### Dialog behavior
+
+The secret is the only thing the screen cannot get back, so every rule below protects it.
+
+- A reply that carries a secret is always shown. If the dialog was closed or replaced while the request ran, it opens again with the secret. The alternative, dropping the reply because the dialog is gone, leaves a live hook that nobody holds the key to.
+- The backdrop closes the dialog only when the press began on it. Selecting the secret and releasing outside the dialog is a drag, not a click outside.
+- While a request runs, the rows ignore input (`inert`), so a second answer cannot replace the first.
+- When the browser refuses the clipboard, the screen stays, the secret is selected and a line says to copy it by hand. A separate copy dialog would replace the screen and lose the curl example.
+- Messages sit inside the dialog and take the focus. The toast lives outside the modal, so it is hidden by the backdrop and never read out.
+- Closing the dialog forgets the list and any open question. A failed rotation or revocation loads the list again and says why at the top, because the row on screen may be out of date.
+
 ## Data (schema v3)
 
 - `users.kind TEXT NOT NULL DEFAULT 'member'` with `'member'` or `'bot'`. A bot's `password_hash` holds a sentinel that Argon2 verification can never accept, and `login` also rejects `kind='bot'` explicitly. Bot handles are generated (`bot-` plus 8 lowercase hex digits) so they satisfy the handle rules.

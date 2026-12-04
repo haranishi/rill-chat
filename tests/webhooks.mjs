@@ -88,6 +88,26 @@ async function layouts(page, shots, label, prefix) {
   await page.setViewportSize({ width: 1440, height: 900 });
 }
 
+/** Where the secret can still be found: the page, an input value, a cookie, storage or the URL. Empty when nowhere. */
+function secretResidue(page, secret) {
+  return page.evaluate(value => {
+    const places = {
+      html: document.documentElement.outerHTML, cookie: document.cookie, url: location.href,
+      localStorage: JSON.stringify({ ...localStorage }), sessionStorage: JSON.stringify({ ...sessionStorage })
+    };
+    for (const el of document.querySelectorAll('input,textarea')) places[`value of ${el.tagName.toLowerCase()}#${el.id || el.name}`] = el.value;
+    return Object.entries(places).filter(([, text]) => text.includes(value)).map(([name]) => name);
+  }, secret);
+}
+
+/** The close event fires after the dialog is hidden, and that is when its body is emptied. */
+async function closedAndEmptied(page) {
+  await page.locator('#dialog').waitFor({ state: 'hidden' });
+  const emptied = await page.waitForFunction(() => !document.querySelector('#dialog-body')?.children.length, null, { timeout: 3000 })
+    .then(() => true, () => false);
+  assert.equal(emptied, true, 'Closing the dialog must empty its body');
+}
+
 export async function exerciseWebhooks({
   owner, member, origin, channel, chooseRoom, openNavigation, postFromUi, shots, label, redact
 }) {
@@ -213,12 +233,8 @@ export async function exerciseWebhooks({
   assert.equal(await row.locator('.role').innerText(), '有効');
   // Nothing of the secret may survive in the page once the dialog closes.
   await owner.keyboard.press('Escape');
-  await owner.locator('#dialog').waitFor({ state: 'hidden' });
-  const leaked = await owner.evaluate(secret => [
-    document.documentElement.outerHTML, JSON.stringify({ ...localStorage }),
-    JSON.stringify({ ...sessionStorage }), location.href
-  ].some(text => text.includes(secret)), shown);
-  assert.equal(leaked, false, 'The secret must not remain in the page, storage or URL');
+  await closedAndEmptied(owner);
+  assert.deepEqual(await secretResidue(owner, shown), [], 'The secret must not remain in the page, storage or URL');
   await owner.locator('#account').click();
   await owner.locator('#open-hooks').click();
   await owner.locator('#hook-form').waitFor();
@@ -341,7 +357,13 @@ export async function exerciseWebhooks({
   await owner.locator('#hook-form select').selectOption(String(channel.id));
   const spare = await postFromUi(owner, '/hooks', () => owner.locator('#hook-form [type=submit]').click());
   redact.add(spare.secret);
-  await owner.locator('#hooks-back').click();
+  // Closing while the secret is still on screen must leave nothing of it behind.
+  assert.ok((await secretResidue(owner, spare.secret)).length > 0, 'Control: the secret is on screen before closing');
+  await owner.keyboard.press('Escape');
+  await closedAndEmptied(owner);
+  assert.deepEqual(await secretResidue(owner, spare.secret), [], 'Closing the secret screen must clear it from the page, inputs, cookies, storage and URL');
+  await owner.locator('#account').click();
+  await owner.locator('#open-hooks').click();
   await owner.locator(`[data-revoke="${spare.id}"]`).click();
   await owner.locator('#hook-confirm').waitFor();
   await owner.locator('#dialog [data-close]').click();

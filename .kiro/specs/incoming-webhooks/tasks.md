@@ -45,12 +45,14 @@ The documented CLI command ran successfully. An additional HTTP smoke test stopp
 
 | Check | Result |
 | --- | --- |
-| `node tests/browser.mjs` on the release build | Passed in Chromium 159 and WebKit. The webhook flow covers the owner-only menu, creation with a one-time secret and a `curl` example, copying, delivery to a second session with the BOT tag, a DM picker without bots, rotation and revocation behind one confirmation at a time, refusal of stale and revoked secrets, IME Enter, focus return, and both palettes at 390, 768 and 1440 px without horizontal overflow. |
+| `node tests/browser.mjs` on the release build | Passed in Chromium 159 and WebKit. The webhook flow covers the owner-only menu, creation with a one-time secret and a `curl` example, copying, delivery to a second session with the BOT tag, a DM picker without bots, rotation and revocation behind one confirmation at a time, refusal of stale and revoked secrets, a reply that arrives after the dialog was closed, a drag that ends on the backdrop, a failed change that reloads the list, a dropped network, the secret's absence from the page after closing, IME Enter, focus return, and both palettes at 390, 768 and 1440 px without horizontal overflow. |
 | BOT tag contrast | Computed from the stylesheet variables: 6.4:1 in the light palette and 7.7:1 in the dim palette. The suite asserts at least 4.5:1 in both. |
 | `node tests/bench-webhook.mjs` | A webhook POST reaches a peer's SSE event in 0.32 / 0.51 ms (p50 / p95), the median of five runs. A regular post measured 0.34 / 0.54 ms and v0.3 0.34 / 0.52 ms in the same session. |
 | Upgrade from v0.3.0 | A disposable database made by the published v0.3.0 build was opened by v0.4. Sessions, channel and thread messages, a reaction, a saved item, an edit and a DM carried forward unchanged. Japanese search and an old retry key still worked, and a hook created after the upgrade delivered. v0.3.0 refuses the upgraded database with `Unsupported database schema version 3`. The check was scripted outside this repository. |
 
 ## Independent review
+
+### Server
 
 A second engine reviewed commit `2c1dfd8` read-only and found no critical issue. Its five findings were handled as follows.
 
@@ -61,3 +63,31 @@ A second engine reviewed commit `2c1dfd8` read-only and found no critical issue.
 | Only the first of several `Authorization` headers was read. | Fixed. Anything other than exactly one header gets the uniform 401. Test: `authorization_header_count`. |
 | `RILL_SIGNUP` defaults to open, and a 129-character password made of 4-byte characters stops with a UTF-8 error instead of the length message. | The default stays open so that a v0.3 installation behaves the same after the upgrade. A production start without `closed` now logs a warning (`open_signup_warning`). The long password is still refused, so only the message differs. |
 | Negative cases were missing. | Added the bot session row and the two-header request. |
+
+### Browser client
+
+A second engine reviewed commit `0e73609` read-only: one critical, five important and three minor findings. The fix commit handles all of them except one, which stays on purpose.
+
+| Finding | Decision |
+| --- | --- |
+| The one-time secret could be lost unseen: closing while a create or rotate request ran dropped the reply, selecting the secret and releasing outside the dialog closed it, and another row could run mid-request and overwrite the screen. | Fixed. A reply with a secret is always shown, reopening the dialog if needed. The backdrop closes only when the press began on it. The rows are `inert` while a request runs. |
+| A refused clipboard replaced the secret screen with a copy dialog and lost the curl example. | Fixed. The screen stays, the secret is selected and a line asks for a manual copy. |
+| The toast is outside the modal, so the backdrop hides it and screen readers skip it. | Fixed. Messages sit at the top of the dialog with `role="alert"` or `"status"` and take the focus. |
+| Closing with a confirmation open left it behind and the next dialog's Escape was swallowed. The list stayed in memory. | Fixed. Closing clears both. |
+| A failed rotate or revoke kept a stale list. Errors showed only inside the create form. | Fixed. The list loads again and the reason shows at the top. |
+| The IME and residue checks could not fail, and error cases were untested. | Fixed. See the mutation table. |
+| Minor: disabled buttons looked live, touch targets under 44 px, an unquoted curl URL, a missing id falling back to the channel id, owner and BOT-tag code in several places. | Fixed. |
+| Escape or a click outside loses a secret that was shown but not copied. | Left as is. The first line says so, and rotation is one click. |
+
+Each change below was made to the client on purpose and the browser test had to fail. One slipped through at first (the dialog body kept after closing), so the test now closes the dialog while the secret is on screen and searches the page, input values, cookies, storage and URL.
+
+| Change | Failure |
+| --- | --- |
+| Close on every backdrop click | "A drag that ends on the backdrop must not close the dialog" |
+| Show a secret only if the dialog is still open | The late secret never appears (timeout) |
+| Keep the open question when the dialog closes | Escape on the next dialog does nothing (timeout) |
+| Do not make the list inert | "The rows ignore clicks while a request runs" |
+| Remove the IME Enter guard | "Enter while composing must be cancelled" |
+| Keep the dialog body after closing | "Closing the dialog must empty its body" |
+| Do not reload after a failed change | The message never appears (timeout) |
+| Leave the list busy after a failed create | "The list works again" |
