@@ -33,6 +33,7 @@ docker compose up --build
 ## What the team can do
 
 - Create channels, reply in threads, add reactions and chat privately with another member.
+- Send reports from a job into one channel using an owner-issued bot credential. [Incoming webhooks](docs/webhooks.md)
 - Correct your own posts and replies. Colleagues see the revision live, and Japanese search finds the updated text.
 - Choose **あとで読む** on a message to save it privately. Open its entry in the sidebar to return to the exact conversation or reply.
 - Change your password from your account menu. Other signed-in devices must authenticate again.
@@ -40,7 +41,7 @@ docker compose up --build
 - Get new messages as soon as they are committed. Reconnecting reloads stored history, and retrying a send safely reuses its message identifier.
 - Use the appearance control in the top bar to choose **ライト**, **ダーク** or the device setting. The browser remembers the choice across visits.
 
-The service uses Axum, Tokio and SQLite in WAL mode. Each account belongs to one workspace. Anyone with access to the service can create a separate workspace. The workspace owner issues invitations to join their team. The sample conversations stay in the browser.
+The service uses Axum, Tokio and SQLite in WAL mode. Each account belongs to one workspace. Workspace creation is open by default. Operators can close signup and create the first workspace from the command line. The workspace owner issues invitations to join their team. The sample conversations stay in the browser. [Deployment guide](docs/deployment.md)
 
 ## Performance and operations
 

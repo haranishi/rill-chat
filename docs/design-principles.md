@@ -15,8 +15,9 @@ Rill is a team chat that a small group can run on one machine. A member should b
 
 ## What we brought over from the Slack workflow
 
-| Everyday task | Rill v0.3 |
+| Everyday task | Rill v0.4 |
 | --- | --- |
+| Send a report from a job | An owner can issue, rotate and revoke a write-only credential for one regular channel. Bot posts use the same durable delivery and retry rules as member posts. [Incoming webhooks](webhooks.md) |
 | Correct a published message | Authors can edit posts and replies. Other readers see the edit, search indexes the new text and an older editor cannot overwrite a newer revision silently. [Slack message editing](https://slack.com/help/articles/202395258-Edit-or-delete-messages) |
 | Come back to something privately | Each member has a saved list for channels, DMs and replies. An entry opens the original conversation or thread. [Slack saved items](https://slack.com/help/articles/360042650274-Save-messages-and-files-for-later) |
 
@@ -25,6 +26,7 @@ Rill is a team chat that a small group can run on one machine. A member should b
 | Gap | Decision needed before implementation |
 | --- | --- |
 | Mentions and unread notifications | Define what counts as read across devices and which conversations can notify whom. [Slack mentions](https://slack.com/help/articles/205240127-Use-mentions-in-Slack) |
+| Push notifications | Decide how members opt in, which devices receive a notification and which conversation details it may reveal. |
 | File attachments | Choose per-workspace quotas, authorized download URLs and how files join the database backup and restore. [Slack files](https://slack.com/help/articles/201330736-Add-files-to-Slack) |
 | Message deletion | Agree on how deleted parents, replies, search results, saved entries and backups should behave. [Slack message deletion](https://slack.com/help/articles/202395258-Edit-or-delete-messages) |
 
