@@ -5,13 +5,19 @@ use std::{
 };
 
 use crate::model::{ApiError, Member, Result, User, now_ms};
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior};
 
 #[derive(Clone)]
 pub struct Database(Arc<Mutex<Connection>>);
 
 impl Database {
     pub fn open(path: &Path) -> std::result::Result<Self, Box<dyn std::error::Error>> {
+        let mut conn = Self::connect(path)?;
+        Self::migrate(&mut conn)?.commit()?;
+        Ok(Self(Arc::new(Mutex::new(conn))))
+    }
+
+    pub fn connect(path: &Path) -> std::result::Result<Connection, Box<dyn std::error::Error>> {
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
             std::fs::create_dir_all(parent)?;
         }
@@ -30,8 +36,14 @@ impl Database {
                 Err(e) => return Err(e.into()),
             }
         }
-        let mut conn = Connection::open(path)?;
+        let conn = Connection::open(path)?;
         conn.busy_timeout(Duration::from_secs(5))?;
+        Ok(conn)
+    }
+
+    pub fn migrate(
+        conn: &mut Connection,
+    ) -> std::result::Result<Transaction<'_>, Box<dyn std::error::Error>> {
         conn.execute_batch(
             "PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;",
         )?;
@@ -39,14 +51,16 @@ impl Database {
         let version: i64 = tx.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         match version {
             0 => tx.execute_batch(include_str!("schema.sql"))?,
-            1 | 2 => (),
+            1..=3 => (),
             _ => return Err(format!("Unsupported database schema version {version}").into()),
         }
         if version < 2 {
             tx.execute_batch(include_str!("schema_v2.sql"))?;
         }
-        tx.commit()?;
-        Ok(Self(Arc::new(Mutex::new(conn))))
+        if version < 3 {
+            tx.execute_batch(include_str!("schema_v3.sql"))?;
+        }
+        Ok(tx)
     }
 
     pub async fn run<T, F>(&self, work: F) -> Result<T>
@@ -71,8 +85,8 @@ impl Database {
         self.run(move |c| {
             let member = c
                 .query_row(
-                    "SELECT u.id,u.name,u.handle,u.workspace_id,s.expires_at FROM sessions s
-                 JOIN users u ON u.id=s.user_id WHERE s.token_hash=? AND s.expires_at>?",
+                    "SELECT u.id,u.name,u.handle,u.workspace_id,s.expires_at,u.kind FROM sessions s
+                 JOIN users u ON u.id=s.user_id WHERE s.token_hash=? AND s.expires_at>? AND u.kind='member'",
                     (key, now_ms()),
                     |r| {
                         Ok(Member {

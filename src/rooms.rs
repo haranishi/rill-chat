@@ -47,7 +47,9 @@ pub async fn state(State(s): State<AppState>, SessionKey(key): SessionKey) -> Re
             },
         )?;
         let members = connection
-            .prepare_cached("SELECT id,name,handle FROM users WHERE workspace_id=? ORDER BY id")?
+            .prepare_cached(
+                "SELECT id,name,handle,kind FROM users WHERE workspace_id=? ORDER BY id",
+            )?
             .query_map([member.workspace], User::from_row)?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         let channels = connection
@@ -119,7 +121,7 @@ pub async fn direct(
         }
         let exists = c
             .query_row(
-                "SELECT 1 FROM users WHERE workspace_id=? AND id=?",
+                "SELECT 1 FROM users WHERE workspace_id=? AND id=? AND kind='member'",
                 (m.workspace, peer),
                 |_| Ok(()),
             )

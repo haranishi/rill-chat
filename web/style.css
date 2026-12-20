@@ -245,6 +245,7 @@ kbd { font:10px/1.4 ui-monospace,SFMono-Regular,monospace; color:var(--quiet); b
 .person-text b { font-size:12px; line-height:1.4; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
 .person-text small { font-size:10px; color:var(--quiet) }
 .role { font-size:9px; padding:2px 5px; border:1px solid var(--line); color:var(--muted); border-radius:4px; white-space:nowrap }
+.bot-tag { font:600 10px/1.4 ui-monospace,SFMono-Regular,monospace; margin-inline:2px; padding:1px 4px; border:1px solid var(--line); color:var(--muted); background:var(--inset); border-radius:4px; letter-spacing:.04em; white-space:nowrap; vertical-align:1px }
 .thread-card { width:100%; text-align:left; padding:11px 12px; background:var(--surface); border:1px solid var(--line); border-radius:8px; margin:3px 0; display:grid; gap:7px }
 .thread-card:hover { border-color:var(--accent-line) }
 .thread-card span { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden; overflow-wrap:anywhere; font-size:12px; line-height:1.65 }
@@ -278,19 +279,32 @@ dialog::backdrop { background:var(--overlay); backdrop-filter:blur(2px) }
 .field { display:grid; gap:5px; margin:0 0 13px }
 .field>span { font-size:12px; font-weight:650; color:var(--ink) }
 .field small { font-weight:450; color:var(--muted) }
-.field input,.field textarea,.search-box input { width:100%; min-width:0; min-height:40px; border:1px solid var(--control-line); border-radius:7px; background:var(--raised); padding:8px 11px; color:var(--ink); font-size:14px }
+.field input,.field textarea,.field select,.search-box input { width:100%; min-width:0; min-height:40px; border:1px solid var(--control-line); border-radius:7px; background:var(--raised); padding:8px 11px; color:var(--ink); font-size:14px }
 .field input::placeholder,.search-box input::placeholder { color:var(--quiet) }
-.field input:focus-visible,.field textarea:focus-visible { outline-offset:1px; outline-color:var(--focus) }
+.field input:focus-visible,.field textarea:focus-visible,.field select:focus-visible { outline-offset:1px; outline-color:var(--focus) }
+.hook-list { list-style:none; margin:0 0 16px; padding:0 }
+.hook-row { display:grid; gap:3px; padding:10px 0; border-bottom:1px solid var(--line); min-width:0 }
+.hook-main { display:flex; align-items:center; gap:8px; min-width:0 }
+.hook-main b,.hook-row small { overflow-wrap:anywhere }
+.hook-row small { color:var(--muted); font-size:12px }
+.hook-actions { display:flex; flex-wrap:wrap; gap:8px; margin-top:6px }
+.hook-actions .secondary { flex:1 1 140px; min-width:0; min-height:44px; white-space:normal }
+.hook-confirm { display:grid; gap:8px }
+.hook-confirm p { margin:0; color:var(--muted); font-size:12px; line-height:1.65 }
+.hook-example { margin:0 0 14px; padding:10px 12px; border-radius:7px; background:var(--inset); color:var(--ink); font:12px/1.55 ui-monospace,SFMono-Regular,monospace; white-space:pre-wrap; overflow-wrap:anywhere }
+#copy-hook-secret { margin-bottom:4px }
 .primary,.secondary { display:inline-flex; justify-content:center; align-items:center; gap:9px; border-radius:8px; font-weight:650; padding:10px 15px; font-size:13px; min-height:40px; text-decoration:none }
 .primary { width:100%; background:var(--accent); color:var(--on-accent); margin-top:2px }
 .primary:hover { background:var(--accent-hover) }.primary:disabled { opacity:.6 }
 .primary .icon,.secondary .icon { width:15px; height:15px }
 .secondary { background:var(--paper); color:var(--accent); border:1px solid var(--line) }
-.secondary:hover { background:var(--hover) }
+.secondary:not(:disabled):hover { background:var(--hover) }
+.secondary:disabled { opacity:.55; cursor:not-allowed }
 .auth-tabs { display:flex; background:var(--inset); border:1px solid var(--line); border-radius:8px; padding:3px; margin-bottom:15px }
 .auth-tabs button { flex:1; padding:6px 3px; font-size:12px; color:var(--muted); border-radius:5px }
 .auth-tabs button[aria-pressed=true] { background:var(--surface); color:var(--ink); font-weight:690; box-shadow:0 1px 3px var(--shadow-soft) }
-.form-error,.inline-error { color:var(--error); font-size:12px; line-height:1.65; margin:8px 0; padding-inline-start:8px; border-inline-start:2px solid; overflow-wrap:anywhere }
+.form-error,.inline-error,.hook-notice,.hook-done { color:var(--error); font-size:12px; line-height:1.65; margin:8px 0; padding-inline-start:8px; border-inline-start:2px solid; overflow-wrap:anywhere }
+.hook-done { color:var(--ink); border-inline-start-color:var(--accent) }
 .profile-card .person-text b,#dialog .person-row b { font-size:14px }
 .profile-card .person-text small,#dialog .person-row small { font-size:12px }
 .profile-list { margin:13px 0 20px; padding:14px 0; border-block:1px solid var(--line); display:grid; grid-template-columns:auto 1fr; gap:8px 15px; font-size:13px }
@@ -377,7 +391,7 @@ dialog::backdrop { background:var(--overlay); backdrop-filter:blur(2px) }
   .reply-link { min-height:25px }
   #composer-region { padding:6px 11px max(10px, env(safe-area-inset-bottom)) }
   .composer { padding:8px 9px 6px }
-  .composer textarea,.field input,.field textarea,.search-box input { font-size:16px }
+  .composer textarea,.field input,.field textarea,.field select,.search-box input { font-size:16px }
   .composer textarea::placeholder { font-size:13px }
   .composer-hint { font-size:10px }
   .composer:not(.preview-composer) .composer-hint { display:none }
@@ -399,6 +413,8 @@ dialog::backdrop { background:var(--overlay); backdrop-filter:blur(2px) }
   .post.with-actions { display:grid; grid-template-columns:auto minmax(0,1fr); align-items:start; row-gap:2px }
   .with-actions .post-tools { grid-column:2; position:static; display:flex; flex-direction:row; opacity:1; pointer-events:auto; border:0; padding:0; background:transparent; box-shadow:none }
   .with-actions .post-tools .mini-icon { width:44px; height:44px }
+  dialog .primary,dialog .secondary { min-height:44px }
+  .dialog-heading .icon-button { width:44px; height:44px }
   .with-actions .post-byline { flex-wrap:wrap; row-gap:1px }
 }
 @media(prefers-reduced-motion:reduce) {

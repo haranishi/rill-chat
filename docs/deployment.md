@@ -1,6 +1,6 @@
 # Running Rill Chat in production
 
-One Linux host runs one container and one SQLite database. Releases include native images for x86-64 and ARM64. Any visitor can create a separate workspace. Membership in an existing workspace requires its owner's invitation.
+One Linux host runs one container and one SQLite database. Releases include native images for x86-64 and ARM64. Workspace creation defaults to open. Membership in an existing workspace requires its owner's invitation.
 
 ## Prepare the host and the package
 
@@ -17,6 +17,31 @@ chat.example.org {
 Replace the domain with your own and point it at this host. The production session cookie requires HTTPS. Allow enough disk space for the database and backup archives.
 
 Enable GitHub Actions and the workflow's package, attestation and release permissions. To offer anonymous pulls, set the GHCR package visibility to public after its first publication. For a private package, configure a read-only registry credential for the deployment account on the host.
+
+## Create the first workspace before opening the proxy
+
+For a closed host, keep the public proxy offline and configure `RILL_SIGNUP=closed` in the serving process. The following one-shot command uses the release binary and a password supplied on one line by a secret manager or a protected file.
+
+```sh
+export RILL_ENV=production RILL_SIGNUP=closed RILL_DB=/var/lib/rill/rill.sqlite3
+rill-chat init-workspace --workspace Studio --name Alice --handle alice < /path/to/private/password
+rill-chat
+```
+
+The command reads one line from non-interactive stdin unless a secret manager supplies `RILL_INIT_PASSWORD`. Scope that variable to the one-shot command. On an empty installation the command creates the owner and initial channels. Sign in with that handle and password. Closing signup preserves login and invitation-based joins.
+
+For containers, set `image` to the verified image digest and initialize the same data volume the server will mount.
+
+```sh
+docker run --rm -i --network none -v rill-production-data:/data -e RILL_SIGNUP=closed "$image" \
+  init-workspace --workspace Studio --name Alice --handle alice < /path/to/private/password
+```
+
+Pass `-e RILL_SIGNUP=closed` on every launch of the serving container. A production start without it logs a warning that any visitor can create a workspace. The bundled promotion script starts containers with the default open profile. For a closed installation, include the closed setting in its launch command before using the workflow. Enable public HTTPS after the following check succeeds on the host.
+
+```sh
+test "$(curl -sS -o /dev/null -w '%{http_code}' --json '{}' http://127.0.0.1:3847/api/auth/create)" = 403
+```
 
 ## Promote a release
 
@@ -37,7 +62,7 @@ The host pulls the exact digest, stops the old container, archives its data, sta
 
 For a compatible database schema, promote a previously published version using the same workflow. A failed cutover attempts to restart the previous container against the existing volume. If the new code changed the schema incompatibly, restore a pre-upgrade backup with its matching earlier version.
 
-Rill v0.3 migrates a v0.2 database from schema 1 to 2 on first start. Existing accounts, sessions, conversation IDs and send retries carry forward. To run v0.2 again, restore the pre-upgrade backup into a separate volume. Keep the v0.3 volume for any messages written after the upgrade.
+Rill v0.4 migrates schema 1 or 2 to schema 3 on first start. Existing accounts, sessions, conversation IDs and send retries carry forward. To return to v0.3, restore its pre-upgrade backup into a separate volume. Keep the v0.4 volume for messages written after the upgrade.
 
 The rollout saves a cold archive in the `rill-production-backups` Docker volume before each upgrade. Set a retention policy and copy backups to encrypted off-host storage. To make an additional snapshot, run the following on the host while a deployment is idle. It restarts the app when archiving finishes.
 

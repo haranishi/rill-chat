@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{path::Path, sync::Arc};
 
 use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier, password_hash::SaltString};
 use axum::{
@@ -17,6 +17,7 @@ use tokio::sync::Semaphore;
 
 use crate::{
     AppState,
+    db::Database,
     events::Update,
     model::{ApiError, Audience, Result, label, now_ms},
 };
@@ -24,13 +25,13 @@ use crate::{
 const DAY: i64 = 86_400_000;
 const SESSION_AGE: i64 = 30 * DAY;
 
-fn secret() -> String {
+pub(crate) fn secret() -> String {
     let mut bytes = [0; 32];
     OsRng.fill_bytes(&mut bytes);
     URL_SAFE_NO_PAD.encode(bytes)
 }
 
-fn digest(text: &str) -> String {
+pub(crate) fn digest(text: &str) -> String {
     hex::encode(Sha256::digest(text.as_bytes()))
 }
 
@@ -154,11 +155,7 @@ pub async fn create(
     headers: HeaderMap,
     Json(body): Json<Create>,
 ) -> Result<Response> {
-    let workspace = label(
-        &body.workspace,
-        48,
-        "ワークスペース名は1〜48文字で入力してください。",
-    )?;
+    let workspace = workspace_name(&body.workspace)?;
     register(
         s,
         headers,
@@ -212,19 +209,124 @@ fn set_session(tx: &Transaction<'_>, user: i64, hashed: &str, old: Option<&str>)
     Ok(())
 }
 
+fn workspace_name(value: &str) -> Result<String> {
+    label(value, 48, "ワークスペース名は1〜48文字で入力してください。")
+}
+
+struct NewAccount {
+    name: String,
+    handle: String,
+    hash: String,
+}
+
+impl Identity {
+    fn validate(mut self) -> Result<Self> {
+        self.name = label(&self.name, 48, "表示名は1〜48文字で入力してください。")?;
+        self.handle = handle(&self.handle)?;
+        valid_password(&self.password)?;
+        Ok(self)
+    }
+
+    fn into_account(self) -> Result<NewAccount> {
+        Ok(NewAccount {
+            name: self.name,
+            handle: self.handle,
+            hash: hash_password(&self.password)?,
+        })
+    }
+}
+
+fn insert_account(
+    tx: &Transaction<'_>,
+    account: &NewAccount,
+    registration: Registration,
+) -> Result<(i64, i64)> {
+    let taken: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM users WHERE handle=?)",
+        [&account.handle],
+        |r| r.get(0),
+    )?;
+    if taken {
+        return Err(ApiError::conflict("このログインIDはすでに使われています。"));
+    }
+    let create_workspace = matches!(registration, Registration::Workspace(_));
+    let workspace = match registration {
+        Registration::Workspace(title) => {
+            tx.execute("INSERT INTO workspaces(name) VALUES(?)", [title])?;
+            tx.last_insert_rowid()
+        }
+        Registration::Invitation(code) => invite_workspace(tx, &code)?,
+    };
+    tx.execute(
+        "INSERT INTO users(workspace_id,name,handle,password_hash) VALUES(?,?,?,?)",
+        params![workspace, account.name, account.handle, account.hash],
+    )?;
+    let user = tx.last_insert_rowid();
+    if create_workspace {
+        tx.execute(
+            "UPDATE workspaces SET owner_id=? WHERE id=?",
+            (user, workspace),
+        )?;
+        for (channel, topic) in [
+            ("general", "チーム全体のお知らせと日々の共有"),
+            ("ideas", "試してみたいアイデアを持ち寄る場所"),
+            ("random", "仕事の合間の雑談に"),
+        ] {
+            tx.execute(
+                "INSERT INTO channels(workspace_id,name,topic) VALUES(?,?,?)",
+                params![workspace, channel, topic],
+            )?;
+        }
+    }
+    Ok((user, workspace))
+}
+
+pub fn init_workspace(
+    path: &Path,
+    workspace: String,
+    name: String,
+    handle: String,
+    password: String,
+) -> std::result::Result<(String, String), Box<dyn std::error::Error>> {
+    let title = workspace_name(&workspace).map_err(|error| error.1)?;
+    let identity = Identity {
+        name,
+        handle,
+        password,
+    }
+    .validate()
+    .map_err(|error| error.1)?;
+    let mut db = Database::connect(path)?;
+    // Enabling WAL changes an existing file even if a later transaction rolls back.
+    if db.table_exists(None, "workspaces")? {
+        require_empty_workspace(&db)?;
+    }
+    let account = identity.into_account().map_err(|error| error.1)?;
+    let tx = Database::migrate(&mut db)?;
+    // Another process could have initialized the database while the password was hashed.
+    require_empty_workspace(&tx)?;
+    insert_account(&tx, &account, Registration::Workspace(title.clone())).map_err(|e| e.1)?;
+    tx.commit()?;
+    Ok((title, account.handle))
+}
+
+fn require_empty_workspace(db: &Connection) -> std::result::Result<(), Box<dyn std::error::Error>> {
+    if db.query_row("SELECT EXISTS(SELECT 1 FROM workspaces)", [], |r| {
+        r.get::<_, bool>(0)
+    })? {
+        return Err("ワークスペースはすでに存在します。".into());
+    }
+    Ok(())
+}
+
 async fn register(
     s: AppState,
     headers: HeaderMap,
     identity: Identity,
     registration: Registration,
 ) -> Result<Response> {
-    let name = label(&identity.name, 48, "表示名は1〜48文字で入力してください。")?;
-    let handle = handle(&identity.handle)?;
-    valid_password(&identity.password)?;
-    let password_hash = password_work(s.hash_slots.clone(), move || {
-        hash_password(&identity.password)
-    })
-    .await?;
+    let identity = identity.validate()?;
+    let account = password_work(s.hash_slots.clone(), move || identity.into_account()).await?;
     let raw = secret();
     let hashed = digest(&raw);
     let old = SessionKey::from_headers(&headers);
@@ -232,43 +334,7 @@ async fn register(
     let bus = s.updates.clone();
     s.db.run(move |db| {
         let tx = db.transaction()?;
-        let taken: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM users WHERE handle=?)",
-            [&handle],
-            |r| r.get(0),
-        )?;
-        if taken {
-            return Err(ApiError::conflict("このログインIDはすでに使われています。"));
-        }
-        let create_workspace = matches!(registration, Registration::Workspace(_));
-        let workspace = match registration {
-            Registration::Workspace(title) => {
-                tx.execute("INSERT INTO workspaces(name) VALUES(?)", [title])?;
-                tx.last_insert_rowid()
-            }
-            Registration::Invitation(code) => invite_workspace(&tx, &code)?,
-        };
-        tx.execute(
-            "INSERT INTO users(workspace_id,name,handle,password_hash) VALUES(?,?,?,?)",
-            params![workspace, name, handle, password_hash],
-        )?;
-        let user = tx.last_insert_rowid();
-        if create_workspace {
-            tx.execute(
-                "UPDATE workspaces SET owner_id=? WHERE id=?",
-                (user, workspace),
-            )?;
-            for (channel, topic) in [
-                ("general", "チーム全体のお知らせと日々の共有"),
-                ("ideas", "試してみたいアイデアを持ち寄る場所"),
-                ("random", "仕事の合間の雑談に"),
-            ] {
-                tx.execute(
-                    "INSERT INTO channels(workspace_id,name,topic) VALUES(?,?,?)",
-                    params![workspace, channel, topic],
-                )?;
-            }
-        }
+        let (user, workspace) = insert_account(&tx, &account, registration)?;
         set_session(&tx, user, &hashed, old.as_deref())?;
         tx.commit()?;
         bus.publish(Update::refresh(Audience::workspace(workspace), None));
@@ -335,7 +401,7 @@ pub async fn login(
     let account =
         s.db.run(move |c| {
             Ok(c.query_row(
-                "SELECT id,password_hash,login_failures,failure_window FROM users WHERE handle=?",
+                "SELECT id,password_hash,login_failures,failure_window FROM users WHERE handle=? AND kind='member'",
                 [handle],
                 Account::read,
             )
@@ -345,7 +411,7 @@ pub async fn login(
     if account.as_ref().is_some_and(Account::throttled) {
         return Err(ApiError::busy());
     }
-    // Unknown handles do the same expensive verification without creating persistent throttle rows.
+    // Bot and unknown handles both verify against the dummy Argon2 hash.
     let hash = account
         .as_ref()
         .map(|a| a.hash.as_str())
@@ -476,17 +542,7 @@ pub async fn change_password(
 
 pub async fn invite(State(s): State<AppState>, SessionKey(key): SessionKey) -> Result<Json<Value>> {
     s.db.for_user(key, move |c, m| {
-        let owner: i64 = c.query_row(
-            "SELECT owner_id FROM workspaces WHERE id=?",
-            [m.workspace],
-            |r| r.get(0),
-        )?;
-        if owner != m.user.id {
-            return Err(ApiError(
-                StatusCode::FORBIDDEN,
-                "招待コードはワークスペースの管理者が発行できます。",
-            ));
-        }
+        m.require_owner(c, "招待コードはワークスペースの管理者が発行できます。")?;
         let raw = secret();
         let now = now_ms();
         let expires_at = now + DAY;

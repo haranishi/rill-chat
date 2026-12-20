@@ -14,6 +14,10 @@ pub type Result<T> = std::result::Result<T, ApiError>;
 pub struct ApiError(pub StatusCode, pub &'static str);
 
 impl ApiError {
+    pub fn invalid_request(status: StatusCode) -> Self {
+        Self(status, "リクエストの項目または形式を確認してください。")
+    }
+
     pub fn bad(message: &'static str) -> Self {
         Self(StatusCode::BAD_REQUEST, message)
     }
@@ -78,6 +82,7 @@ pub struct User {
     pub id: i64,
     pub name: String,
     pub handle: String,
+    pub kind: String,
 }
 
 impl User {
@@ -86,6 +91,7 @@ impl User {
             id: r.get("id")?,
             name: r.get("name")?,
             handle: r.get("handle")?,
+            kind: r.get("kind")?,
         })
     }
 }
@@ -95,6 +101,21 @@ pub struct Member {
     pub user: User,
     pub workspace: i64,
     pub expires_at: i64,
+}
+
+impl Member {
+    pub fn require_owner(&self, db: &Connection, error: &'static str) -> Result<()> {
+        let owner: i64 = db.query_row(
+            "SELECT owner_id FROM workspaces WHERE id=?",
+            [self.workspace],
+            |row| row.get(0),
+        )?;
+        if owner == self.user.id {
+            Ok(())
+        } else {
+            Err(ApiError(StatusCode::FORBIDDEN, error))
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]

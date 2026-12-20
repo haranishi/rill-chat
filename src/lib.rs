@@ -6,6 +6,9 @@ mod history;
 mod messages;
 mod model;
 mod rooms;
+mod webhooks;
+
+pub use auth::init_workspace;
 
 use crate::model::ApiError;
 use axum::{
@@ -28,6 +31,7 @@ pub(crate) struct AppState {
     stopping: watch::Receiver<bool>,
     hash_slots: Arc<Semaphore>,
     dummy_password: Arc<str>,
+    hook_limits: webhooks::HookLimits,
     secure: bool,
 }
 
@@ -40,6 +44,19 @@ pub fn service(
     path: &Path,
     secure: bool,
 ) -> std::result::Result<Service, Box<dyn std::error::Error>> {
+    service_with_signup(path, secure, Signup::Open)
+}
+
+pub enum Signup {
+    Open,
+    Closed,
+}
+
+pub fn service_with_signup(
+    path: &Path,
+    secure: bool,
+    signup: Signup,
+) -> std::result::Result<Service, Box<dyn std::error::Error>> {
     let (shutdown, stopping) = watch::channel(false);
     let state = AppState {
         db: db::Database::open(path)?,
@@ -50,16 +67,30 @@ pub fn service(
         dummy_password: auth::dummy_hash()
             .map_err(|_| "Password hashing unavailable")?
             .into(),
+        hook_limits: webhooks::HookLimits::default(),
         secure,
     };
+    let create_workspace = match signup {
+        Signup::Open => post(auth::create),
+        Signup::Closed => post(|| async {
+            ApiError(
+                StatusCode::FORBIDDEN,
+                "ワークスペースの新規作成は停止しています。",
+            )
+        }),
+    };
     let api = Router::new()
-        .route("/auth/create", post(auth::create))
+        .route("/auth/create", create_workspace)
         .route("/auth/join", post(auth::join))
         .route("/auth/login", post(auth::login))
         .route("/auth/password", post(auth::change_password))
         .route("/auth/logout", post(auth::logout))
         .route("/state", get(rooms::state))
         .route("/invites", post(auth::invite))
+        .route("/hooks", get(webhooks::list).post(webhooks::create))
+        .route("/hooks/{id}/rotate", post(webhooks::rotate))
+        .route("/hooks/{id}/revoke", post(webhooks::revoke))
+        .route("/hooks/{id}/messages", post(webhooks::ingest))
         .route("/channels", post(rooms::add_channel))
         .route("/dms", post(rooms::direct))
         .route(
@@ -143,11 +174,7 @@ async fn api_headers(State(secure): State<bool>, request: Request, next: Next) -
             .get(header::CONTENT_TYPE)
             .is_some_and(|h| h.to_str().unwrap_or("").starts_with("application/json"))
     {
-        response = ApiError(
-            response.status(),
-            "リクエストの項目または形式を確認してください。",
-        )
-        .into_response();
+        response = ApiError::invalid_request(response.status()).into_response();
     }
     response
         .headers_mut()

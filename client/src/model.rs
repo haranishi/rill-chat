@@ -8,6 +8,14 @@ pub struct State {
     pub members: Vec<User>,
 }
 
+impl State {
+    pub fn is_owner(&self) -> bool {
+        self.me
+            .as_ref()
+            .is_some_and(|me| me.id == self.workspace.owner_id)
+    }
+}
+
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct Workspace {
     pub id: i64,
@@ -20,6 +28,19 @@ pub struct User {
     pub id: i64,
     pub name: String,
     pub handle: String,
+    /// Absent from older payloads and the signed-out sample. Bots are never DM targets.
+    #[serde(default = "member_kind")]
+    pub kind: String,
+}
+
+fn member_kind() -> String {
+    "member".into()
+}
+
+impl User {
+    pub fn is_bot(&self) -> bool {
+        self.kind == "bot"
+    }
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]

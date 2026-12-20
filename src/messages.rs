@@ -1,7 +1,7 @@
 use crate::{
     AppState,
     auth::SessionKey,
-    events::Update,
+    events::{Hub, Update},
     history::{check_parent, message},
     model::{ApiError, Audience, Member, Message, Result, now_ms},
 };
@@ -10,15 +10,15 @@ use axum::{
     extract::{Path, State},
     http::StatusCode,
 };
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
 #[derive(Deserialize)]
 pub struct NewMessage {
-    body: String,
-    client_id: String,
-    parent_id: Option<i64>,
+    pub body: String,
+    pub client_id: String,
+    pub parent_id: Option<i64>,
 }
 
 fn validate_body(body: &str) -> Result<()> {
@@ -51,68 +51,89 @@ pub async fn send(
     Path(channel): Path<i64>,
     Json(input): Json<NewMessage>,
 ) -> Result<Json<Message>> {
-    validate_body(&input.body)?;
-    if input.client_id.is_empty()
-        || input.client_id.len() > 128
-        || !input.client_id.bytes().all(|b| b.is_ascii_graphic())
-    {
-        return Err(ApiError::bad("送信識別子が無効です。"));
-    }
+    let input = input.validate()?;
     let bus = s.updates.clone();
     s.db.for_user(key, move |connection, member| {
-        let audience = Audience::channel(connection, &member, channel)?;
         let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let previous = tx
-            .query_row(
-                "SELECT id,original_body_hash FROM messages WHERE author_id=? AND client_id=?",
-                params![member.user.id, &input.client_id],
-                |row| Ok((row.get(0)?, row.get::<_, Option<Vec<u8>>>(1)?)),
-            )
-            .optional()?;
-        if let Some((id, original_hash)) = previous {
-            let found = message(&tx, member.user.id, id)?;
-            let same_body = match original_hash {
-                Some(hash) => hash[..] == Sha256::digest(input.body.as_bytes())[..],
-                None => found.body == input.body,
-            };
-            if found.channel_id != channel || found.parent_id != input.parent_id || !same_body {
-                return Err(ApiError::conflict(
-                    "この送信識別子は別のメッセージで使用済みです。",
-                ));
-            }
-            return Ok(Json(found));
-        }
-        check_parent(&tx, channel, input.parent_id)?;
-        let created_at = now_ms();
-        tx.execute(
-            "INSERT INTO messages(channel_id,author_id,parent_id,body,client_id,created_at)
-             VALUES(?,?,?,?,?,?)",
-            params![
-                channel,
-                member.user.id,
-                input.parent_id,
-                &input.body,
-                input.client_id,
-                created_at
-            ],
-        )?;
-        let committed = Message {
-            id: tx.last_insert_rowid(),
-            channel_id: channel,
-            author_id: member.user.id,
-            parent_id: input.parent_id,
-            body: input.body,
-            created_at,
-            edited_at: None,
-            saved: false,
-            reply_count: 0,
-            reactions: Vec::new(),
-        };
-        tx.commit()?;
-        bus.publish(Update::message(audience, &committed));
-        Ok(Json(committed))
+        let audience = Audience::channel(&tx, &member, channel)?;
+        let (message, _) = commit_message(tx, &bus, audience, channel, member.user.id, input)?;
+        Ok(Json(message))
     })
     .await
+}
+
+impl NewMessage {
+    pub fn validate(self) -> Result<Self> {
+        validate_body(&self.body)?;
+        if self.client_id.is_empty()
+            || self.client_id.len() > 128
+            || !self.client_id.bytes().all(|b| b.is_ascii_graphic())
+        {
+            return Err(ApiError::bad("送信識別子が無効です。"));
+        }
+        Ok(self)
+    }
+}
+
+// A hook may have updated last_used_at in this same transaction, including on a retry.
+pub fn commit_message(
+    tx: Transaction<'_>,
+    bus: &Hub,
+    audience: Audience,
+    channel: i64,
+    author: i64,
+    input: NewMessage,
+) -> Result<(Message, bool)> {
+    let previous = tx
+        .query_row(
+            "SELECT id,original_body_hash FROM messages WHERE author_id=? AND client_id=?",
+            params![author, &input.client_id],
+            |row| Ok((row.get(0)?, row.get::<_, Option<Vec<u8>>>(1)?)),
+        )
+        .optional()?;
+    if let Some((id, original_hash)) = previous {
+        let found = message(&tx, author, id)?;
+        let same_body = match original_hash {
+            Some(hash) => hash[..] == Sha256::digest(input.body.as_bytes())[..],
+            None => found.body == input.body,
+        };
+        if found.channel_id != channel || found.parent_id != input.parent_id || !same_body {
+            return Err(ApiError::conflict(
+                "この送信識別子は別のメッセージで使用済みです。",
+            ));
+        }
+        tx.commit()?;
+        return Ok((found, true));
+    }
+    check_parent(&tx, channel, input.parent_id)?;
+    let created_at = now_ms();
+    tx.execute(
+        "INSERT INTO messages(channel_id,author_id,parent_id,body,client_id,created_at)
+         VALUES(?,?,?,?,?,?)",
+        params![
+            channel,
+            author,
+            input.parent_id,
+            &input.body,
+            input.client_id,
+            created_at
+        ],
+    )?;
+    let committed = Message {
+        id: tx.last_insert_rowid(),
+        channel_id: channel,
+        author_id: author,
+        parent_id: input.parent_id,
+        body: input.body,
+        created_at,
+        edited_at: None,
+        saved: false,
+        reply_count: 0,
+        reactions: Vec::new(),
+    };
+    tx.commit()?;
+    bus.publish(Update::message(audience, &committed));
+    Ok((committed, false))
 }
 
 #[derive(Deserialize)]

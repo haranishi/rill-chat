@@ -34,11 +34,11 @@ jobs:
           cargo +stable clippy --locked --all-targets -- -D warnings
           cargo +stable test --locked --workspace
           cargo +stable build --locked --bin rill-chat
-      - name: Test the chat in Chromium
+      - name: Test the chat in Chromium and WebKit
         working-directory: tests
         run: |
           npm ci
-          npx --no-install playwright install --with-deps chromium
+          npx --no-install playwright install --with-deps chromium webkit
           node browser.mjs ../target/debug/rill-chat
       - name: Check live delivery and deployment configuration
         run: |

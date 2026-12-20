@@ -22,6 +22,18 @@ pub fn room_label(state: &State, room: &Channel) -> String {
     room.name.clone()
 }
 
+pub const BOT_TAG: &str = r#"<span class="bot-tag">BOT</span>"#;
+
+pub fn role_mark(person: &User, owner_id: i64) -> &'static str {
+    if person.is_bot() {
+        BOT_TAG
+    } else if person.id == owner_id {
+        r#"<span class="role">オーナー</span>"#
+    } else {
+        ""
+    }
+}
+
 pub fn avatar(person: Option<&User>, size: &str) -> String {
     let initial = person
         .map_or("ゲスト", |p| p.name.as_str())
@@ -76,6 +88,11 @@ fn action(attribute: &str, id: i64, label: &str, glyph: &str, pressed: Option<bo
 pub fn post_markup(post: &Message, state: &State, in_thread: bool, parent: bool) -> String {
     let author = state.members.iter().find(|p| p.id == post.author_id);
     let name = esc(author.map_or("メンバー", |p| p.name.as_str()));
+    let bot = if author.is_some_and(User::is_bot) {
+        BOT_TAG
+    } else {
+        ""
+    };
     let id = post.id;
     let parent_class = if parent { " thread-parent" } else { "" };
     let tools_class = if state.me.is_some() {
@@ -85,7 +102,7 @@ pub fn post_markup(post: &Message, state: &State, in_thread: bool, parent: bool)
     };
     let stamp: String = date(post.created_at).to_iso_string().into();
     let mut html = format!(
-        r#"<article class="post{parent_class}{tools_class}" data-mid="{id}">{}<div class="post-content"><div class="post-byline"><strong>{name}</strong><time datetime="{stamp}" title="{}">{}</time>"#,
+        r#"<article class="post{parent_class}{tools_class}" data-mid="{id}">{}<div class="post-content"><div class="post-byline"><strong>{name}</strong>{bot}<time datetime="{stamp}" title="{}">{}</time>"#,
         avatar(author, ""),
         day_label(post.created_at),
         time_label(post.created_at)

@@ -286,9 +286,18 @@ fn version_one_migration_preserves_content_and_rolls_back_incomplete_upgrades() 
             .is_err()
     );
     connection.execute("DROP TABLE saved_messages", []).unwrap();
+    // A failure in the final step must also undo the successful v1-to-v2 step.
+    connection
+        .execute("CREATE TABLE webhooks(conflict INTEGER)", [])
+        .unwrap();
+    assert!(rill_chat::service(&path, false).is_err());
+    assert_eq!(version(), 1);
+    assert!(connection.prepare("SELECT * FROM saved_messages").is_err());
+    assert!(connection.prepare("SELECT kind FROM users").is_err());
+    connection.execute("DROP TABLE webhooks", []).unwrap();
     for _ in 0..2 {
         drop(rill_chat::service(&path, false).unwrap());
-        assert_eq!(version(), 2);
+        assert_eq!(version(), 3);
         let row: (i64, Option<i64>, Option<Vec<u8>>) = connection.query_row(
             "SELECT m.id,m.edited_at,m.original_body_hash FROM messages m JOIN message_search ON message_search.rowid=m.id WHERE message_search MATCH '図書館'",
             [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))
